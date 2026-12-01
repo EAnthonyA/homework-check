@@ -36,8 +36,14 @@ function validateAction(exercise: ExerciseResult, input: RetryInput) {
 }
 
 async function grade(homework: HomeworkRow, view: ReturnType<typeof submissionView>, part: ExerciseResult,
-  input: RetryInput, photo: string | null, deadline: number) {
-  const paths = photo ? [...view.imagePaths, photo] : view.imagePaths;
+  input: RetryInput, photo: string | null, deadline: number, submissionId: string) {
+  const priorPhotos = listExerciseRetries(submissionId, input.revision)
+    .filter(attempt => attempt.exercise_key === input.key && attempt.attempt < input.attempt
+      && attempt.status === "incorrect" && attempt.photo)
+    .map(attempt => attempt.photo!)
+    .slice(-7);
+  const paths = [...view.imagePaths, ...priorPhotos];
+  if (photo) paths.push(photo);
   const images = await Promise.all(paths.map(loadUpload));
   const remaining = deadline - Date.now();
   if (remaining <= 0) throw new Error("Retry expired");
@@ -45,7 +51,7 @@ async function grade(homework: HomeworkRow, view: ReturnType<typeof submissionVi
   try {
     return await Promise.race([
       evaluateExercise({ subject: homework.subject, description: homework.description, details: homework.details,
-        images, exercise: { part: part.part, answer: input.answer, hasPhoto: Boolean(photo), action: part.action! },
+        images, exercise: { part: part.part, answer: input.answer, hasPhoto: Boolean(photo), priorPhotoCount: priorPhotos.length, action: part.action! },
       }, part.question, randomUUID(), remaining),
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("Retry expired")), remaining); }),
     ]);
@@ -74,7 +80,7 @@ async function runRetry(homework: HomeworkRow, view: ReturnType<typeof submissio
     let grading = null;
     try {
       if (input.file) photo = (await saveUpload(input.file)).imagePath;
-      grading = await grade(homework, view, exercise, input, photo, deadline);
+      grading = await grade(homework, view, exercise, input, photo, deadline, submissionId);
     } catch {
       // A missing retained image or expired request still leaves the worksheet available.
     }

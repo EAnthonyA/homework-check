@@ -167,7 +167,12 @@ async function main() {
           if (verifier && holdVerifier) await holdVerifier();
           const check = result.debug.checks.find(item => item.part === focus.part) ?? result.debug.checks[0];
           const answer = focus.answer || (focus.hasPhoto ? "Do" : check.answerRead);
-          const correct = focus.action !== "recheck";
+          if (fixture.id === "unclear" && focus.answer) {
+            assert.equal(focus.priorPhotoCount, 1);
+            assert.equal(imageParts.length, 2);
+            assert.notEqual(imageParts[0].inlineData.data, imageParts[1].inlineData.data);
+          }
+          const correct = focus.action !== "recheck" && !(fixture.id === "unclear" && focus.hasPhoto);
           result = { ...result, done: true, correct,
             debug: { ...result.debug, assignedParts: [focus.part], checks: [{ ...check, part: focus.part, answerRead: answer, verdict: correct ? "correct" : "incorrect" }] } };
           if (fixture.id === "journey" && focus.action === "clarify" && verifier) {
@@ -185,7 +190,7 @@ async function main() {
           result.debug.checks[0].questionRead = "K39. Apskaičiuok (12 + 5) × 4.";
         }
         if (!focus && fixture.id === "unclear" && verifier && !fixture.corrected) {
-          result.debug.checks[0].answerRead = "neįskaitoma";
+          result.debug.checks[0].questionRead = "neįskaitoma";
         }
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(result) }] } }] }));
@@ -319,6 +324,12 @@ async function main() {
           await image.close();
           await card.locator("form input[type=file]").setInputFiles({ name: "pataisymas.png", mimeType: "image/png", buffer });
           await snapshot("07-photo-correction");
+        } else if (fixture.id === "unclear") {
+          await card.locator("form input[type=file]").setInputFiles({
+            name: "closeup.png", mimeType: "image/png", buffer: Buffer.from("closeup question"),
+          });
+          await retryButton.click();
+          await card.getByLabel("Pataisytas atsakymas").fill(fixture.fixed);
         } else {
           await card.getByLabel(label).fill(fixture.fixed);
         }
