@@ -199,6 +199,14 @@ type HomeworkImagesInput = {
   focusParts?: string[];
 };
 
+const GRADING_DEADLINE_MS = 75_000;
+
+function remainingGradingTime(deadline: number): number {
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) throw new Error("AI grading deadline exceeded");
+  return Math.min(60_000, remaining);
+}
+
 async function evaluateImages(input: HomeworkImagesInput, model: string, timeoutMs = 60_000): Promise<HomeworkEvaluation> {
   const subject = sanitizeFreeText(input.subject, 200);
   const description = sanitizeFreeText(input.description, 2000);
@@ -264,11 +272,12 @@ export function evaluateHomeworkImages(input: HomeworkImagesInput): Promise<Home
 
 // Every grading entry point uses this policy, including manual task corrections.
 export async function evaluateHomeworkSubmission(input: HomeworkImagesInput): Promise<HomeworkEvaluation> {
-  const initial = await evaluateHomeworkImages(input);
+  const deadline = Date.now() + GRADING_DEADLINE_MS;
+  const initial = await evaluateImages(input, visionModel(), remainingGradingTime(deadline));
 
   if (input.manualTaskText && initial.done && initial.correct === true && initial.canVerifyCorrectness) {
     try {
-      const verification = await verifyIncorrectHomeworkImages({ ...input, manualTaskText: null });
+      const verification = await verifyIncorrectHomeworkImages({ ...input, manualTaskText: null }, remainingGradingTime(deadline));
       if (sameCorrectEvidence(initial, verification)) {
         return { ...initial, debug: { ...initial.debug, manualTaskVerified: true, verification: verification.debug } };
       }
@@ -279,10 +288,10 @@ export async function evaluateHomeworkSubmission(input: HomeworkImagesInput): Pr
   if (initial.correct !== false) return initial;
 
   try {
-    const verification = await verifyIncorrectHomeworkImages(input);
+    const verification = await verifyIncorrectHomeworkImages(input, remainingGradingTime(deadline));
     if (verification.done && verification.correct === true && verification.canVerifyCorrectness && !input.manualTaskText) {
       const focusParts = initial.debug.checks.filter((check) => check.verdict === "incorrect").map((check) => check.part);
-      const recheck = await evaluateHomeworkImages({ ...input, focusParts });
+      const recheck = await evaluateImages({ ...input, focusParts }, visionModel(), remainingGradingTime(deadline));
       if (sameCorrectEvidence(verification, recheck)) {
         return {
           ...verification,
@@ -299,14 +308,14 @@ export async function evaluateHomeworkSubmission(input: HomeworkImagesInput): Pr
 
 // Called only after the initial result is negative. It receives the original
 // evidence but not the first model's transcription, so it can catch OCR errors.
-export async function verifyIncorrectHomeworkImages(input: HomeworkImagesInput): Promise<HomeworkEvaluation> {
+export async function verifyIncorrectHomeworkImages(input: HomeworkImagesInput, timeoutMs = 60_000): Promise<HomeworkEvaluation> {
   const model = process.env.GEMINI_VERIFIER_MODEL?.trim() || "gemini-3.1-pro-preview";
 
   if (model === visionModel()) {
     throw new Error("An independent verifier model must differ from the primary model");
   }
 
-  return evaluateImages(input, model);
+  return evaluateImages(input, model, timeoutMs);
 }
 
 export async function createLearningGuidance(input: {

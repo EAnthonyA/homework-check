@@ -729,6 +729,27 @@ test("verifier failure offers a retry without blaming the photo or child", async
   assert.match(result.summary, /dar kartą/);
 });
 
+test("an exhausted grading deadline does not start another AI call", async (t) => {
+  process.env.GEMINI_API_KEY = "test-key";
+  const start = Date.now();
+  let now = start;
+  let requests = 0;
+  t.mock.method(Date, "now", () => now);
+  t.mock.method(console, "error", () => {});
+  t.mock.method(globalThis, "fetch", async () => {
+    requests++;
+    now = start + 75_000;
+    return geminiResponse(assessment());
+  });
+
+  const result = await evaluateHomeworkSubmission(gradingInput);
+
+  assert.equal(requests, 1);
+  assert.equal(result.correct, null);
+  assert.deepEqual(result.needsWork, []);
+  assert.match(result.summary, /dar kartą/);
+});
+
 test("the primary model cannot serve as its own independent verifier", async (t) => {
   process.env.GEMINI_API_KEY = "test-key";
   process.env.GEMINI_VERIFIER_MODEL = "gemini-3.8-flash";
