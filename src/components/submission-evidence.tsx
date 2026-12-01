@@ -24,7 +24,7 @@ const checkLabel = {
   unverifiable: "nepavyko patikrinti",
 } as const;
 
-export function SubmissionEvidence({ submission }: { submission: SubmissionView }) {
+export function SubmissionEvidence({ submission, photosOnly = false }: { submission: SubmissionView; photosOnly?: boolean }) {
   const [unpreviewablePhotos, setUnpreviewablePhotos] = useState(new Set<string>());
   const timestamp = new Intl.DateTimeFormat("lt-LT", {
     timeZone: "Europe/Vilnius", dateStyle: "short", timeStyle: "short",
@@ -53,6 +53,7 @@ export function SubmissionEvidence({ submission }: { submission: SubmissionView 
           </a>
         ))}
       </div>
+      {!photosOnly && <>
       <p className="mt-3 text-xs font-medium text-ink-soft">AI vertinimas</p>
       <AiVerdict submission={submission} />
       {submission.manualTaskText && (
@@ -72,6 +73,12 @@ export function SubmissionEvidence({ submission }: { submission: SubmissionView 
                 Pirminė klaida nepatvirtinta. Šis vertinimas atmestas — vaiko taisyti neprašoma.
               </p>
             )}
+            {submission.retryEvidence.map(retry => <section key={retry.key + "-" + retry.attempt}>
+              <p className="font-semibold">{retry.key} · {retry.attempt} bandymas</p>
+              {retry.answer && <p>Pateiktas atsakymas: {retry.answer}</p>}
+              {retry.photo && <a className="underline" href={retry.photo}>Pataisymo nuotrauka</a>}
+              {retry.readings.map(reading => <AssessmentDetails key={reading.model} evidence={reading} title="Dalies patikrinimas" />)}
+            </section>)}
             <AssessmentDetails evidence={submission.aiDebug} title="Pirminis vertinimas" />
             {submission.aiDebug.focusedRecheck && (
               <AssessmentDetails evidence={submission.aiDebug.focusedRecheck} title="Papildomas patikrinimas" />
@@ -88,6 +95,7 @@ export function SubmissionEvidence({ submission }: { submission: SubmissionView 
           </div>
         </details>
       )}
+      </>}
     </div>
   );
 }

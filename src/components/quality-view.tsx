@@ -18,6 +18,8 @@ type QualityReport = {
   reasons: Array<{ reason: string | null; count: number }>;
   reopenings: { count: number };
   repeatedEvidenceRequests: { count: number };
+  focusedRetries: { attempts: number; resolved: number };
+  worksheetResubmissions: { count: number };
 };
 
 const reasonLabels: Record<string, string> = {
@@ -81,7 +83,7 @@ function QualityResults({ report }: { report: QualityReport }) {
         <dl className="mt-4">
           <ReportRow label="Pateikta darbų" value={summary.assignments} />
           <ReportRow label="AI patvirtino iš pirmo karto" value={summary.first_check_correct} />
-          <ReportRow label="AI patvirtino po pakartotinio pateikimo, prieš tėvų žymėjimą" value={summary.recovered_by_ai} />
+          <ReportRow label="AI patvirtino po papildomo tikrinimo, prieš tėvų žymėjimą" value={summary.recovered_by_ai} />
           <ReportRow label="Šiuo metu tėvų pažymėti kaip atlikti" value={summary.parent_completed} />
           <ReportRow label="Dar neatlikti" value={summary.unresolved} />
         </dl>
@@ -100,6 +102,9 @@ function QualityResults({ report }: { report: QualityReport }) {
       <section className="sheet p-5 pl-10" aria-labelledby="quality-followup">
         <h2 id="quality-followup" className="font-display text-xl font-bold text-ink">Kur reikėjo grįžti</h2>
         <dl className="mt-4">
+          <ReportRow label="Atskirų dalių pakartotiniai patikrinimai" value={report.focusedRetries.attempts} />
+          <ReportRow label="Iš jų sutapo abiejų vertintojų išvados" value={report.focusedRetries.resolved} />
+          <ReportRow label="Visas darbas pateiktas iš naujo" value={report.worksheetResubmissions.count} />
           <ReportRow label="Darbuose pakartotinai prašyta papildomų duomenų arba bandyti dar kartą" value={report.repeatedEvidenceRequests.count} />
           <ReportRow label="Po AI patvirtinimo grąžinta taisyti" value={report.reopenings.count} />
         </dl>

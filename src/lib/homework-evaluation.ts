@@ -1,149 +1,38 @@
-import type { HomeworkEvaluation, HomeworkEvaluationDebug } from "./ai";
-
-type Check = HomeworkEvaluationDebug["checks"][number];
-
-function normalizeReading(value: string): string {
-  return value.normalize("NFKC").toLowerCase().replace(/\s+/gu, " ").trim().replace(/[.;]$/u, "");
-}
-
-function normalizePart(value: string): string {
-  return normalizeReading(value)
-    .replace(/grammar|užduoties|užduotis|dalis|pratimas|pratimo/gu, "")
-    .match(/[\p{L}\p{N}]+/gu)?.join("-") ?? "";
-}
-
-function normalizeQuestion(value: string): string {
-  return normalizeReading(value).replace(/^\d+\s*\(\d+\)\s*[.):]\s*/u, "");
-}
-
-function normalizeAnswer(value: string): string {
-  return normalizeReading(value).replace(/^(?:atsakymas|answer)\s*:\s*/u, "");
-}
+import type { HomeworkEvaluation } from "./ai";
+import { exerciseKey, reconcileExercises } from "./exercise-progress";
 
 export function sameCorrectEvidence(first: HomeworkEvaluation, second: HomeworkEvaluation): boolean {
-  if (!first.done || !second.done || !first.canVerifyCorrectness || !second.canVerifyCorrectness
-    || first.correct !== true || second.correct !== true || first.debug.model === second.debug.model) return false;
-  const checks = first.debug.checks;
-  const other = second.debug.checks;
-  if (!checks.length || checks.length !== other.length) return false;
-  const indexed = new Map(other.map((check) => [normalizePart(check.part), check]));
-  if (indexed.size !== other.length || new Set(checks.map((check) => normalizePart(check.part))).size !== checks.length) return false;
-  return checks.every((check) => {
-    const part = normalizePart(check.part);
-    const match = indexed.get(part);
-    const readings = [check.questionRead, check.answerRead, match?.questionRead ?? "", match?.answerRead ?? ""];
-    if (!part || !match || check.verdict !== "correct" || match.verdict !== "correct"
-      || readings.some((value) => !value.trim() || /neįskaitom/iu.test(value))) return false;
-    return normalizeQuestion(check.questionRead) === normalizeQuestion(match.questionRead)
-      && normalizeAnswer(check.answerRead) === normalizeAnswer(match.answerRead);
-  });
-}
-
-function incorrectChecks(evaluation: HomeworkEvaluation): Map<string, Check> | null {
-  const checks = evaluation.debug.checks.filter((check) => check.verdict === "incorrect");
-  const indexed = new Map<string, Check>();
-
-  for (const check of checks) {
-    const part = normalizePart(check.part);
-    const readings = [check.questionRead, check.answerRead];
-    const unreadable = readings.some((reading) =>
-      !reading.trim() || /neįskaitom/iu.test(reading) || reading.length >= 2_000,
-    );
-
-    if (!part || /neįskaitom/iu.test(part) || indexed.has(part) || unreadable) return null;
-
-    indexed.set(part, check);
-  }
-
-  return indexed.size > 0 ? indexed : null;
-}
-
-function readableIncorrectChecks(evaluation: HomeworkEvaluation): Map<string, Check> {
-  const checks = evaluation.debug.checks.filter((check) => check.verdict === "incorrect");
-  const counts = new Map<string, number>();
-  for (const check of checks) {
-    const part = normalizePart(check.part);
-    counts.set(part, (counts.get(part) ?? 0) + 1);
-  }
-  const result = new Map<string, Check>();
-  for (const check of checks) {
-    const part = normalizePart(check.part);
-    const readings = [check.questionRead, check.answerRead];
-    if (!part || counts.get(part) !== 1 || /neįskaitom/iu.test(part)
-      || readings.some((reading) => !reading.trim() || /neįskaitom/iu.test(reading) || reading.length >= 2_000)) continue;
-    result.set(part, check);
-  }
-  return result;
-}
-
-function confirmsSameErrors(first: HomeworkEvaluation, second: HomeworkEvaluation): boolean {
-  if (!second.done || !second.canVerifyCorrectness || second.correct !== false) return false;
-  if (first.debug.model === second.debug.model) return false;
-
-  const initial = incorrectChecks(first);
-  const verification = incorrectChecks(second);
-
-  if (!initial || !verification || initial.size !== verification.size) return false;
-
-  // Deliberately conservative: paraphrases require parent review rather than
-  // letting matching exercise numbers confirm errors in different questions.
-  return [...initial].every(([part, check]) => {
-    const other = verification.get(part);
-
-    return other !== undefined
-      && normalizeQuestion(check.questionRead) === normalizeQuestion(other.questionRead)
-      && normalizeAnswer(check.answerRead) === normalizeAnswer(other.answerRead);
-  });
+  if (![first, second].every(result => result.done && result.correct && result.canVerifyCorrectness)) return false;
+  const results = reconcileExercises(first.debug, second.debug);
+  return results.length > 0 && results.length === first.debug.checks.length
+    && results.length === second.debug.checks.length && results.every(result => result.status === "correct");
 }
 
 export function reconcileHomeworkEvaluations(
   initial: HomeworkEvaluation,
   verification: HomeworkEvaluation,
 ): HomeworkEvaluation {
-  const confirmed = initial.canVerifyCorrectness && confirmsSameErrors(initial, verification);
-  const firstChecks = readableIncorrectChecks(initial);
-  const secondChecks = readableIncorrectChecks(verification);
-  const matching = initial.debug.model !== verification.debug.model
-    ? [...firstChecks].filter(([part, check]) => {
-      const other = secondChecks.get(part);
-      return other && normalizeQuestion(check.questionRead) === normalizeQuestion(other.questionRead)
-        && normalizeAnswer(check.answerRead) === normalizeAnswer(other.answerRead);
-    })
-    : [];
-  const debug: HomeworkEvaluationDebug = {
-    ...initial.debug,
-    initialAssessmentRejected: !confirmed,
-    verification: verification.debug,
-    verificationRawResponse: verification.debug.rawResponse,
-  };
-
-  if (confirmed) return { ...initial, debug };
-
-  if (matching.length > 0) {
-    const parts = matching.map(([, check]) => check.part);
-    const needsWork = initial.needsWork.filter((entry) =>
-      parts.some((part) => normalizePart(entry.split(" — ")[0]) === normalizePart(part)),
-    );
-    if (needsWork.length > 0) {
-      return {
-        ...initial,
-        correct: false,
-        summary: "Patikrink pažymėtas dalis. Kitas dalis gali reikėti nufotografuoti aiškiau.",
-        goodParts: [],
-        needsWork,
-        debug: { ...debug, confirmedChecks: matching.map(([, check]) => check) },
-      };
-    }
-  }
-
+  const results = reconcileExercises(initial.debug, verification.debug, initial.needsWork);
+  const wrong = new Set(results.filter(result => result.status === "incorrect").map(result => result.key));
+  const confirmedChecks = initial.debug.checks.filter(check => wrong.has(exerciseKey(check.part)));
+  const agreed = results.length > 0 && results.every(result => ["correct", "incorrect"].includes(result.status))
+    && initial.done === verification.done && initial.correct === verification.correct;
+  const needsWork = results.filter(result => result.status === "incorrect").map(result => result.part + " — " + result.hint);
   return {
     ...initial,
-    correct: null,
+    done: initial.done && verification.done,
+    correct: wrong.size ? false : null,
     needsClearerPhoto: false,
-    summary: "Patikrinimai nesutapo. Pabandyk nufotografuoti užduotį ir atsakymą iš arčiau arba pateik dar kartą.",
-    goodParts: [],
-    needsWork: [],
-    debug,
+    summary: wrong.size ? "Pasitikrink pažymėtą dalį." : "Peržiūrėk patikrintas dalis.",
+    goodParts: results.filter(result => result.status === "correct").map(result => result.part + " — teisinga"),
+    needsWork,
+    debug: {
+      ...initial.debug,
+      initialAssessmentRejected: !agreed,
+      confirmedChecks,
+      verification: verification.debug,
+      verificationRawResponse: verification.debug.rawResponse,
+    },
   };
 }
 
@@ -152,7 +41,7 @@ export function unconfirmedHomeworkEvaluation(initial: HomeworkEvaluation): Home
     ...initial,
     correct: null,
     needsClearerPhoto: false,
-    summary: "Pakartotinis patikrinimas nepavyko. Pabandyk pateikti nuotraukas dar kartą.",
+    summary: "Pakartotinis patikrinimas nepavyko. Šią dalį gali patikrinti dar kartą.",
     goodParts: [],
     needsWork: [],
     debug: {

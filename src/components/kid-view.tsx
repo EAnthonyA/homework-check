@@ -13,13 +13,16 @@ import { ConsultationsPanel } from "./consultations-panel";
 import { LearningFollowup } from "./learning-followup";
 import { TaskTextCorrection } from "./task-text-correction";
 import { DashboardTabs, SwipeableDashboardPanels, type DashboardTab } from "./dashboard-tabs";
-import type { SessionProp, TodayResponse } from "./types";
+import { ExerciseReview } from "./exercise-review";
+import type { HomeworkItemView, SessionProp, SubmissionView, TodayResponse } from "./types";
 
 export function KidView({ session }: { session: SessionProp }) {
   const [notice, setNotice] = useState("");
   const [activeTab, setActiveTab] = useState<DashboardTab>("homework");
   const { data, isLoading, error } = useQuery<TodayResponse>({
     queryKey: ["homework", "today"],
+    refetchInterval: query => query.state.data?.items.some(item => item.submissions.some(submission =>
+      submission.exercises.some(exercise => exercise.retry === "pending"))) ? 1500 : false,
     queryFn: async () => {
       const res = await fetch("/api/homework/today");
       if (!res.ok) throw new Error("failed to load homework");
@@ -32,7 +35,7 @@ export function KidView({ session }: { session: SessionProp }) {
       <Header session={session} />
       <section className="px-5 pt-8">
         <p className="font-hand text-[1.35rem] leading-none text-pen-deep">{formatDateHuman(vilniusDateString())}</p>
-        <h1 className="font-display mt-2 text-[2rem] font-black leading-[1.05] tracking-tight text-ink">Mano namų darbai</h1>
+        <h1 id="kid-homework-title" tabIndex={-1} className="font-display mt-2 text-[2rem] font-black leading-[1.05] tracking-tight text-ink">Mano namų darbai</h1>
         <p className="mt-2.5 max-w-[38ch] text-[0.9375rem] leading-relaxed text-ink-soft">
           Atlik užduotis ir pateik savo sprendimų nuotraukas. Jei prireiks, gali paprašyti pagalbos.
         </p>
@@ -61,34 +64,10 @@ export function KidView({ session }: { session: SessionProp }) {
             <p className="mt-2 text-ink-soft">Neatliktų namų darbų nėra. Gali ilsėtis. ✌</p>
           </div>
         )}
-        {data && <HomeworkSections items={data.items} today={data.date}>{(item, i) => {
-          const mine = item.submissions.find((s) => s.userId === session.id);
-          return (
-            <article key={item.id} className="sheet anim-rise p-5 pl-10 pr-5"
-              style={{ "--i": Math.min(i, 4) } as CSSProperties}>
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <h3 className="font-display text-[1.35rem] font-bold leading-snug text-ink">{item.subject}</h3>
-                <span className="font-hand text-xl text-honey-deep">Neatlikta ✎</span>
-              </div>
-              <p className="mt-1 whitespace-pre-wrap text-[0.9375rem] leading-relaxed text-ink-soft">{item.description}</p>
-              <p className={`font-hand mt-2.5 text-xl leading-tight ${item.dueDate < data.date ? "text-pen-deep" : "text-ink-soft"}`}>
-                Atlikti iki {formatDateHuman(item.dueDate)}
-              </p>
-              {mine && <div className="mt-4 border-t border-dashed border-rule pt-4">
-                <SubmissionEvidence submission={mine} />
-                {mine.aiCorrect === false && mine.aiNeedsWork.length > 0 && (
-                  <>
-                    <TaskTextCorrection homeworkId={item.id} submission={mine} />
-                    <LearningFollowup homeworkId={item.id} submission={mine} />
-                  </>
-                )}
-              </div>}
-              <HomeworkActions homeworkId={item.id} description={item.description} replacing={Boolean(mine)}
-                imagePaths={mine?.imagePaths ?? []} submissionKey={String(mine?.revision ?? "new")}
-                onResult={setNotice} />
-            </article>
-          );
-        }}</HomeworkSections>}
+        {data && <HomeworkSections items={data.items} today={data.date}>{(item, i) => (
+          <KidHomework key={item.id} item={item} index={i} today={data.date}
+            mine={item.submissions.find(submission => submission.userId === session.id)} onResult={setNotice} />
+        )}</HomeworkSections>}
         </div>
         <div
           id="kid-dashboard-assessments-panel"
@@ -120,5 +99,65 @@ export function KidView({ session }: { session: SessionProp }) {
         </SwipeableDashboardPanels>
       </div>
     </main>
+  );
+}
+
+function FeedbackHelp({ homeworkId, submission }: { homeworkId: string; submission: SubmissionView }) {
+  if (submission.aiCorrect !== false || !submission.aiNeedsWork.length) return null;
+  if (submission.exercises.some(item => item.attempt > 0)) return null;
+  if (submission.exercises.length && !submission.exercises.some(item => item.status === "incorrect")) return null;
+  return <>
+    <TaskTextCorrection homeworkId={homeworkId} submission={submission} />
+    <LearningFollowup homeworkId={homeworkId} submission={submission} />
+  </>;
+}
+
+function KidHomework({ item, index, today, mine, onResult }: {
+  item: HomeworkItemView; index: number; today: string; mine?: SubmissionView; onResult: (message: string) => void;
+}) {
+  const [closedRevision, setClosedRevision] = useState<number | null>(null);
+  const guided = mine && mine.exercises.length > 0 && mine.aiCorrect !== true;
+  const actions = <HomeworkActions homeworkId={item.id} description={item.description} replacing={Boolean(mine)}
+    imagePaths={mine?.imagePaths ?? []} submissionKey={String(mine?.revision ?? "new")} onResult={onResult} />;
+
+  function moveOn() {
+    setClosedRevision(mine!.revision);
+    const cards = Array.from(document.querySelectorAll<HTMLElement>("article[data-homework]"));
+    const position = cards.findIndex(card => card.dataset.homework === item.id);
+    const other = cards[position + 1] ?? cards.find(card => card.dataset.homework !== item.id);
+    const target = other ?? document.getElementById("kid-homework-title");
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: "start" });
+  }
+  return (
+    <article data-homework={item.id} tabIndex={-1} className="sheet anim-rise p-5 pl-10 pr-5"
+      style={{ "--i": Math.min(index, 4) } as CSSProperties}>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <h3 className="font-display text-[1.35rem] font-bold leading-snug text-ink">{item.subject}</h3>
+        <span className="font-hand text-xl text-honey-deep">{guided ? "Pateikta ✓" : "Neatlikta ✎"}</span>
+      </div>
+      <p className="mt-1 whitespace-pre-wrap text-[0.9375rem] leading-relaxed text-ink-soft">{item.description}</p>
+      <p className={`font-hand mt-2.5 text-xl leading-tight ${item.dueDate < today ? "text-pen-deep" : "text-ink-soft"}`}>
+        Atlikti iki {formatDateHuman(item.dueDate)}
+      </p>
+      {guided ? <div className="mt-4 border-t border-dashed border-rule pt-3">
+        {closedRevision === mine.revision
+          ? <button className="btn btn-outline" onClick={() => setClosedRevision(null)}>Peržiūrėti patikrintas dalis</button>
+          : <ExerciseReview key={mine.revision} homeworkId={item.id} submission={mine} onContinue={moveOn}
+              onComplete={() => onResult("Visos užduoties dalys patikrintos. Darbas išsaugotas istorijoje.")} />}
+        <details className="mt-4 text-sm text-ink-soft">
+          <summary className="cursor-pointer py-2">Pateikimas ir kiti veiksmai</summary>
+          <SubmissionEvidence submission={mine} photosOnly />
+          <FeedbackHelp homeworkId={item.id} submission={mine} />
+          {actions}
+        </details>
+      </div> : <>
+        {mine && <div className="mt-4 border-t border-dashed border-rule pt-4">
+          <SubmissionEvidence submission={mine} />
+          <FeedbackHelp homeworkId={item.id} submission={mine} />
+        </div>}
+        {actions}
+      </>}
+    </article>
   );
 }

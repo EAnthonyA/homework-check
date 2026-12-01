@@ -68,6 +68,12 @@ test("authenticated upload, history and undo against the production server", { t
     return form;
   }
   await t.test("parent-only mutations/history and authenticated photos", async () => {
+    const exerciseRetry = "/api/homework/overdue/exercise-retry";
+    assert.equal((await request(exerciseRetry, undefined, { method: "POST" })).status, 401);
+    assert.equal((await request(exerciseRetry, parent, { method: "POST" })).status, 403);
+    const missing = new FormData();
+    missing.set("attempt", "1");
+    assert.equal((await request(exerciseRetry, kid, { method: "POST", body: missing })).status, 404);
     assert.equal((await request("/api/homework/overdue/done", undefined, { method: "DELETE" })).status, 401);
     assert.equal((await request("/api/homework/overdue/done", kid, { method: "DELETE" })).status, 403);
     assert.equal((await request("/api/homework/overdue/done", kid, { method: "POST" })).status, 403);
