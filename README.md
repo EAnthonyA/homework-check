@@ -81,6 +81,11 @@ pnpm dev               # http://localhost:3000
 | `GEMINI_VERIFIER_MODEL` | Independent model for alleged mistakes (default `gemini-3.1-pro-preview`). Must differ from the vision model. |
 | `GEMINI_IMAGE_RESOLUTION` | Image detail: `high` (default) or `medium`. |
 | `GEMINI_VISION_MODEL` | Vision model used for photo evaluation (default `gemini-3.8-flash`). Explicit older overrides must be updated. |
+| `GEMINI_VISION_THINKING_LEVEL` | Thinking level for the first check and focused recheck: `LOW`, `MEDIUM`, or `HIGH`. Defaults to `LOW` for Gemini 3.8 Flash. |
+| `GEMINI_VERIFIER_THINKING_LEVEL` | Thinking level for independent verification: `LOW`, `MEDIUM`, or `HIGH`. Defaults to `MEDIUM` for Gemini 3.1 Pro Preview. |
+
+Set the corresponding GitHub Actions repository secrets to override the thinking
+levels on the VPS. The deployment workflow copies them into the app's `.env`.
 
 Negative assessments are independently checked against the original photos. Both
 models must agree on the exercise identifiers, question text, and student answers

@@ -420,6 +420,7 @@ test("Gemini receives all pages in one request and returns one combined verdict"
     assert.equal(images.length, 3);
     assert.deepEqual(images.map((part: { inlineData: { data: string } }) => part.inlineData.data), ["AQ==", "Ag==", "Aw=="]);
     assert.match(String(init.body), /mediaResolution/);
+    assert.equal(body.generationConfig.thinkingConfig.thinkingLevel, "LOW");
     return Response.json({ candidates: [{ content: { parts: [{ text: '{"done":true,"canVerifyCorrectness":true,"correct":false,"summary":"Patikrink atsakymą."}' }] } }] });
   });
   const verdict = await evaluateHomeworkImages({ images: [1, 2, 3].map((n) => ({ imageBytes: new Uint8Array([n]), mimeType: "image/jpeg" })), subject: "Matematika", description: "Trys puslapiai", details: null });
@@ -491,9 +492,11 @@ test("negative-verdict verifier defaults to an independent Pro model", async (t)
   process.env.GEMINI_API_KEY = "test-key";
   delete process.env.GEMINI_VERIFIER_MODEL;
   const models: string[] = [];
-  t.mock.method(globalThis, "fetch", async (url: unknown) => {
+  t.mock.method(globalThis, "fetch", async (url: unknown, init: RequestInit) => {
     const model = String(url).match(/models\/([^:]+)/)?.[1] ?? "";
     models.push(model);
+    const body = JSON.parse(String(init.body));
+    assert.equal(body.generationConfig.thinkingConfig.thinkingLevel, "MEDIUM");
     return Response.json({ candidates: [{ content: { parts: [{ text: '{"done":true,"canVerifyCorrectness":true,"correct":false,"summary":"Patikrink."}' }] } }] });
   });
   const verdict = await verifyIncorrectHomeworkImages({
@@ -646,12 +649,22 @@ test("a false allegation is rejected, with the independent reading saved only fo
 
 test("independently confirmed correct evidence resolves a false allegation", async (t) => {
   process.env.GEMINI_API_KEY = "test-key";
-  let calls = 0;
-  t.mock.method(globalThis, "fetch", async () => geminiResponse(
-    calls++ === 0 ? assessment(false, "neteisingai perskaityta") : assessment(true),
-  ));
+  process.env.GEMINI_VISION_THINKING_LEVEL = " high ";
+  process.env.GEMINI_VERIFIER_THINKING_LEVEL = "low";
+  t.after(() => {
+    delete process.env.GEMINI_VISION_THINKING_LEVEL;
+    delete process.env.GEMINI_VERIFIER_THINKING_LEVEL;
+  });
+  const thinkingLevels: string[] = [];
+  t.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => {
+    const body = JSON.parse(String(init.body));
+    thinkingLevels.push(body.generationConfig.thinkingConfig.thinkingLevel);
+    return geminiResponse(thinkingLevels.length === 1 ? assessment(false, "neteisingai perskaityta") : assessment(true));
+  });
+
   const result = await evaluateHomeworkSubmission(gradingInput);
-  assert.equal(calls, 3);
+
+  assert.deepEqual(thinkingLevels, ["HIGH", "LOW", "HIGH"]);
   assert.equal(result.correct, true);
   assert.equal(result.debug.initialAssessmentRejected, true);
   assert.ok(result.debug.focusedRecheck);

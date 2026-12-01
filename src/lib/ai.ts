@@ -1,7 +1,7 @@
 // Gemini AI client using the official @google/genai SDK — mirrors the
 // lazy-food Python backend (google-genai + GEMINI_API_KEY + Flash vision model).
 // Only server-side (route handlers / scripts) may import this module.
-import { GoogleGenAI, MediaResolution } from "@google/genai";
+import { GoogleGenAI, MediaResolution, ThinkingLevel } from "@google/genai";
 import { randomUUID } from "node:crypto";
 import { sanitizeFreeText } from "./sanitize";
 import type { HelpTurn } from "./starting-help-history";
@@ -76,12 +76,24 @@ export function isAiConfigured(): boolean {
   return Boolean(process.env.GEMINI_API_KEY);
 }
 
+const DEFAULT_VISION_MODEL = "gemini-3.8-flash";
+const DEFAULT_VERIFIER_MODEL = "gemini-3.1-pro-preview";
+
 function visionModel(): string {
-  return process.env.GEMINI_VISION_MODEL?.trim() || "gemini-3.8-flash";
+  return process.env.GEMINI_VISION_MODEL?.trim() || DEFAULT_VISION_MODEL;
 }
 
 function verifierModel(): string {
-  return process.env.GEMINI_VERIFIER_MODEL?.trim() || "gemini-3.1-pro-preview";
+  return process.env.GEMINI_VERIFIER_MODEL?.trim() || DEFAULT_VERIFIER_MODEL;
+}
+
+function gradingThinkingLevel(configured: string | undefined, fallback?: ThinkingLevel): ThinkingLevel | undefined {
+  switch (configured?.trim().toUpperCase()) {
+    case "LOW": return ThinkingLevel.LOW;
+    case "MEDIUM": return ThinkingLevel.MEDIUM;
+    case "HIGH": return ThinkingLevel.HIGH;
+    default: return fallback;
+  }
 }
 
 function imageResolution(): MediaResolution {
@@ -212,7 +224,12 @@ function remainingGradingTime(deadline: number): number {
   return Math.min(60_000, remaining);
 }
 
-async function evaluateImages(input: HomeworkImagesInput, model: string, timeoutMs = 60_000): Promise<HomeworkEvaluation> {
+async function evaluateImages(
+  input: HomeworkImagesInput,
+  model: string,
+  thinkingLevel: ThinkingLevel | undefined,
+  timeoutMs: number,
+): Promise<HomeworkEvaluation> {
   const subject = sanitizeFreeText(input.subject, 200);
   const description = sanitizeFreeText(input.description, 2000);
   const details = input.details ? sanitizeFreeText(input.details, 2000) : "";
@@ -251,6 +268,7 @@ async function evaluateImages(input: HomeworkImagesInput, model: string, timeout
         systemInstruction: SYSTEM_INSTRUCTION,
         mediaResolution: imageResolution(),
         responseMimeType: "application/json",
+        thinkingConfig: thinkingLevel && { thinkingLevel },
         temperature: 0,
         abortSignal: controller.signal,
       },
@@ -271,8 +289,14 @@ async function evaluateImages(input: HomeworkImagesInput, model: string, timeout
   }
 }
 
-export function evaluateHomeworkImages(input: HomeworkImagesInput): Promise<HomeworkEvaluation> {
-  return evaluateImages(input, visionModel());
+export function evaluateHomeworkImages(input: HomeworkImagesInput, timeoutMs = 60_000): Promise<HomeworkEvaluation> {
+  const model = visionModel();
+  const thinkingLevel = gradingThinkingLevel(
+    process.env.GEMINI_VISION_THINKING_LEVEL,
+    model === DEFAULT_VISION_MODEL ? ThinkingLevel.LOW : undefined,
+  );
+
+  return evaluateImages(input, model, thinkingLevel, timeoutMs);
 }
 
 // Every grading entry point uses this policy, including manual task corrections.
@@ -303,7 +327,7 @@ export async function evaluateHomeworkSubmission(input: HomeworkImagesInput, id:
   const deadline = Date.now() + GRADING_DEADLINE_MS;
   const model = visionModel();
   const verifier = verifierModel();
-  const initial = await logGradingStage(id, "initial", model, () => evaluateImages(input, model, remainingGradingTime(deadline)));
+  const initial = await logGradingStage(id, "initial", model, () => evaluateHomeworkImages(input, remainingGradingTime(deadline)));
 
   if (needsManualVerification(input, initial)) {
     try {
@@ -324,7 +348,7 @@ export async function evaluateHomeworkSubmission(input: HomeworkImagesInput, id:
     if (verification.done && verification.correct === true && verification.canVerifyCorrectness && !input.manualTaskText) {
       const focusParts = initial.debug.checks.filter((check) => check.verdict === "incorrect").map((check) => check.part);
       const recheck = await logGradingStage(id, "focused_recheck", model, () =>
-        evaluateImages({ ...input, focusParts }, model, remainingGradingTime(deadline)));
+        evaluateHomeworkImages({ ...input, focusParts }, remainingGradingTime(deadline)));
       if (sameCorrectEvidence(verification, recheck)) {
         return {
           ...verification,
@@ -348,7 +372,12 @@ export async function verifyIncorrectHomeworkImages(input: HomeworkImagesInput, 
     throw new Error("An independent verifier model must differ from the primary model");
   }
 
-  return evaluateImages(input, model, timeoutMs);
+  const thinkingLevel = gradingThinkingLevel(
+    process.env.GEMINI_VERIFIER_THINKING_LEVEL,
+    model === DEFAULT_VERIFIER_MODEL ? ThinkingLevel.MEDIUM : undefined,
+  );
+
+  return evaluateImages(input, model, thinkingLevel, timeoutMs);
 }
 
 export async function createLearningGuidance(input: {
