@@ -284,7 +284,7 @@ test("submission revisions reject stale retries and retain event history", () =>
   assert.equal(repo.getSubmission("kid", item.id)?.revision, 2);
   const events = getDb().prepare("SELECT event_type, reason, submission_revision FROM homework_events WHERE homework_id = ? ORDER BY rowid").all(item.id);
   assert.deepEqual(events.map((event) => [event.event_type, event.reason, event.submission_revision]), [
-    ["check", "incomplete", 1], ["check", "correct", 2], ["ai_completed", null, null],
+    ["check", "incomplete", 1], ["check", "correct", 2], ["worksheet_resubmitted", null, 2], ["ai_completed", null, null],
   ]);
   const report = repo.homeworkQualityReport("2000-01-01");
   assert.ok(report.summary);
@@ -338,6 +338,8 @@ test("quality page shows success rate and waits for five assignments before warn
     reasons: [],
     reopenings: { count: 0 },
     repeatedEvidenceRequests: { count: 0 },
+    focusedRetries: { attempts: 0, resolved: 0 },
+    worksheetResubmissions: { count: 0 },
   };
   const small = renderToStaticMarkup(createElement(SuccessRate, { report }));
   assert.match(small, /50 %/);
@@ -590,6 +592,7 @@ function assessment(correct = false, questionRead = "12 km/h, 3 km/h greičiau, 
     debug: {
       taskTextVisibility: "clear",
       handwritingLegibility: "clear",
+      assignedParts: ["K39"],
       checks: [{ part: "K39", verdict: correct ? "correct" : "incorrect", questionRead, answerRead, reason: "Perskaityta sąlyga." }],
       notes: [],
     },
@@ -814,4 +817,69 @@ test("tutor usage is limited per child and resets after an hour", () => {
   assert.equal(repo.consumeTutorRequest("parent", start + 30), true);
   assert.equal(repo.consumeTutorRequest("kid", start + 3_600_000), true);
   assert.equal(repo.consumeTutorRequest("kid", start + 3_600_001), true);
+});
+
+test("reopening an English worksheet derives confirmed progress, one action, and omitted parts from stored evidence", async () => {
+  const { englishWorksheet } = await import("./english-exercises.mjs");
+  const { nextExercise } = await import("../src/lib/exercise-progress");
+  const item = homework("english-exercise-review");
+  const first = englishWorksheet(false);
+  const second = englishWorksheet(true);
+  const debug = { ...first.debug, model: "primary", verification: { ...second.debug, model: "verifier" } };
+  repo.commitSubmission({ userId: "kid", homeworkId: item.id, imagePaths: ["/saved.jpg"],
+    aiDone: false, aiCorrect: false, aiDebug: JSON.stringify(debug), aiNeedsWork: first.needsWork }, 0);
+  const saved = repo.getSubmission("kid", item.id)!;
+  const read = () => submissionView(repo.getSubmission("kid", item.id)!);
+  assert.deepEqual(read().exercises.map(item => [item.status, item.action]), [
+    ["correct", null], ["incorrect", "revise"], ["conflicting", "clarify"], ["unchecked", "recheck"],
+  ]);
+  assert.equal(read().knownScope, true);
+  assert.equal(nextExercise(read().exercises)?.part, "2 (2)");
+  const identity = { submissionId: saved.id, revision: 1, key: "2-2", attempt: 1 };
+  const deadline = Date.now() + 60_000;
+  assert.ok(repo.claimExerciseRetry(identity, deadline, "Do", 0));
+  assert.equal(repo.claimExerciseRetry(identity, deadline, "Do", 0), false);
+  assert.equal(nextExercise(read().exercises)?.retry, "pending");
+  const result = { status: "correct" as const, evidence: null, photo: null, hint: "" };
+  assert.ok(repo.finishExerciseRetry(identity, 0, result, false));
+  assert.equal(nextExercise(read().exercises)?.action, "clarify");
+  assert.deepEqual(read().exercises.map(item => item.status), ["correct", "correct", "conflicting", "unchecked"]);
+
+  const timeout = { ...identity, key: "2-3" };
+  assert.ok(repo.claimExerciseRetry(timeout, Date.now() - 1, "Does", 0));
+  assert.equal(read().exercises[2].retry, "inconclusive");
+  assert.ok(repo.finishExerciseRetry(timeout, 0, result, true));
+  assert.equal(repo.getHomeworkById(item.id)?.done_at, null);
+  assert.equal(read().exercises[0].status, "correct");
+
+  const stale = { ...identity, key: "2-4" };
+  assert.ok(repo.claimExerciseRetry(stale, deadline, "", 0));
+  assert.ok(repo.commitSubmission({ userId: "kid", homeworkId: item.id, imagePaths: ["/replacement.jpg"],
+    expectedRevision: 1, aiDone: false, aiDebug: JSON.stringify(debug) }, 0));
+  assert.equal(repo.finishExerciseRetry(stale, 0, result, true), false);
+  assert.equal(read().revision, 2);
+  assert.equal(read().exercises[3].attempt, 0);
+  assert.equal(repo.getHomeworkById(item.id)?.done_at, null);
+});
+
+test("matching correct readings without a known assignment scope leave the worksheet open", async t => {
+  process.env.GEMINI_API_KEY = "test-key";
+  const sample = assessment(true);
+  sample.debug.assignedParts = [];
+  t.mock.method(globalThis, "fetch", async () => geminiResponse(sample));
+  const result = await evaluateHomeworkSubmission(gradingInput);
+  assert.equal(result.correct, null);
+  assert.deepEqual(result.goodParts, ["K39 — teisinga"]);
+});
+
+test("long worksheets retain readings beyond twenty, truncation disables whole-assignment approval", async t => {
+  process.env.GEMINI_API_KEY = "test-key";
+  const { MAX_EXERCISES } = await import("../src/lib/exercise-progress");
+  const large = assessment(true);
+  const sample = large.debug.checks[0];
+  large.debug.checks = Array.from({ length: MAX_EXERCISES + 1 }, (_, index) => ({ ...sample, part: String(index + 1) }));
+  t.mock.method(globalThis, "fetch", async () => geminiResponse(large));
+  const result = await evaluateHomeworkImages(gradingInput);
+  assert.equal(result.debug.checks.length, MAX_EXERCISES);
+  assert.equal(result.correct, null);
 });

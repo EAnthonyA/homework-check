@@ -1,4 +1,5 @@
-import type { SubmissionWithUser } from "./repo";
+import { MAX_EXERCISES, parseInventory, reconcileExercises, sameInventory, type ExerciseResult } from "./exercise-progress";
+import { listExerciseRetries, type RetryRecord, type SubmissionWithUser } from "./repo";
 import { sanitizeFreeText } from "./sanitize";
 
 function parseFeedbackParts(value: string | null): string[] {
@@ -29,7 +30,7 @@ function parseAssessmentEvidence(value: unknown) {
       answerRead: text(check.answerRead, 2_000) || "neįskaitoma",
       reason: text(check.reason) || "AI nepateikė priežasties.",
     }];
-  }).slice(0, 20) : [];
+  }).slice(0, MAX_EXERCISES) : [];
   const notes = Array.isArray(debug.notes)
     ? debug.notes.filter((item): item is string => typeof item === "string").map((item) => sanitizeFreeText(item, 300)).filter(Boolean).slice(0, 10)
     : [];
@@ -38,6 +39,8 @@ function parseAssessmentEvidence(value: unknown) {
     taskTextVisibility: allowed(debug.taskTextVisibility, ["clear", "partial", "missing", "unknown"] as const, "unknown"),
     handwritingLegibility: allowed(debug.handwritingLegibility, ["clear", "mixed", "unclear", "unknown"] as const, "unknown"),
     checks,
+    assignedParts: parseInventory(debug.assignedParts, debug.checks),
+    checksTruncated: debug.checksTruncated === true,
     notes,
     rawResponse: text(debug.rawResponse, 6_000),
   };
@@ -71,9 +74,52 @@ function parseDebug(value: string | null) {
   }
 }
 
+function applyAttempts(results: ExerciseResult[], retries: RetryRecord[]) {
+  const latest = new Map(retries.map(row => [row.exercise_key, row]));
+  return results.map((item): ExerciseResult => {
+    const row = latest.get(item.key);
+    if (!row) return item;
+    if (row.status === "correct" || row.status === "incorrect") {
+      return { ...item, status: row.status, hint: row.hint, attempt: row.attempt, retry: "resolved",
+        action: row.status === "incorrect" ? "revise" : null };
+    }
+    const pending = row.status === "pending" && row.deadline > Date.now();
+    return { ...item, status: "unchecked", hint: "", action: null, attempt: row.attempt, retry: pending ? "pending" : "inconclusive" };
+  });
+}
+
+function parentRetryEvidence(row: RetryRecord) {
+  const readings: unknown[] = row.evidence ? JSON.parse(row.evidence) : [];
+  return { key: row.exercise_key, attempt: row.attempt, answer: row.answer, photo: row.photo,
+    readings: readings.map(parseAssessmentEvidence).filter(evidence => evidence !== null) };
+}
+
+type ParsedDebug = ReturnType<typeof parseDebug>;
+
+function exerciseProgress(s: SubmissionWithUser, debug: ParsedDebug, needsWork: string[], includeDebug: boolean) {
+  const first = s.ai_correct === 1 && debug?.focusedRecheck ? debug.focusedRecheck : debug;
+  const initial = first ? reconcileExercises(first, debug?.verification, needsWork) : [];
+  const retries = initial.length ? listExerciseRetries(s.id, s.revision) : [];
+
+  return {
+    exercises: applyAttempts(initial, retries),
+    knownScope: Boolean(first && debug?.verification && sameInventory(first, debug.verification, initial)),
+    retryEvidence: includeDebug ? retries.map(parentRetryEvidence) : [],
+  };
+}
+
+function incorrectReadings(debug: ParsedDebug) {
+  const checks = debug?.initialAssessmentRejected ? debug.confirmedChecks : debug?.checks;
+  return (checks ?? []).filter(check => check.verdict === "incorrect")
+    .map(({ part, questionRead, answerRead }) => ({ part, questionRead, answerRead }));
+}
+
 export function submissionView(s: SubmissionWithUser, includeDebug = false) {
   const debug = parseDebug(s.ai_debug);
+  const needsWork = parseFeedbackParts(s.ai_needs_work);
+
   return {
+    ...exerciseProgress(s, debug, needsWork, includeDebug),
     userId: s.user_id,
     userName: sanitizeFreeText(s.user_name, 200),
     imagePath: s.image_path,
@@ -86,12 +132,8 @@ export function submissionView(s: SubmissionWithUser, includeDebug = false) {
     aiNeedsClearerPhoto: s.ai_needs_clearer_photo === 1,
     aiSummary: s.ai_summary,
     aiGoodParts: parseFeedbackParts(s.ai_good_parts),
-    aiNeedsWork: parseFeedbackParts(s.ai_needs_work),
-    aiReadings: (s.ai_correct === 0 ? (debug?.initialAssessmentRejected ? debug.confirmedChecks : debug?.checks) ?? [] : []).filter((check) => check.verdict === "incorrect").map((check) => ({
-      part: check.part,
-      questionRead: check.questionRead,
-      answerRead: check.answerRead,
-    })),
+    aiNeedsWork: needsWork,
+    aiReadings: s.ai_correct === 0 ? incorrectReadings(debug) : [],
     aiDebug: includeDebug ? debug : null,
     manualTaskText: s.manual_task_text,
     aiUsedManualTask: s.ai_used_manual_task === 1,

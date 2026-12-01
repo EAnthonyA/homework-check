@@ -349,7 +349,13 @@ export function homeworkQualityReport(since: string) {
       GROUP BY e.homework_id, e.user_id HAVING COUNT(*) > 1
     )
   `).get(since);
-  return { since, summary, reasons, reopenings, repeatedEvidenceRequests };
+  const focusedRetries = stmt(`SELECT COUNT(*) AS attempts,
+    COUNT(CASE WHEN r.status IN ('correct', 'incorrect') THEN 1 END) AS resolved
+    FROM exercise_retries r JOIN submissions s ON s.id = r.submission_id JOIN users u ON u.id = s.user_id
+    WHERE u.role = 'kid' AND r.started_at >= ?`).get(since);
+  const worksheetResubmissions = stmt(`SELECT COUNT(*) AS count FROM homework_events e JOIN users u ON u.id = e.user_id
+    WHERE u.role = 'kid' AND e.event_type = 'worksheet_resubmitted' AND e.created_at >= ?`).get(since);
+  return { since, summary, reasons, reopenings, repeatedEvidenceRequests, focusedRetries, worksheetResubmissions };
 }
 
 export function listHomeworkHistory(): HomeworkHistoryRow[] {
@@ -658,7 +664,11 @@ export function commitSubmission(
       return false;
     }
     upsertSubmission(input);
-    recordSubmissionCheck(input, getSubmission(input.userId, input.homeworkId)!.revision);
+    const revision = getSubmission(input.userId, input.homeworkId)!.revision;
+    recordSubmissionCheck(input, revision);
+    if (revision > 1 && !input.aiUsedManualTask) {
+      recordHomeworkEvent(input.homeworkId, input.userId, "worksheet_resubmitted", null, revision);
+    }
     // A photographed solution is complete only when AI can confirm both that
     // the whole task is present and that it is correct. A partial or incorrect
     // solution remains active so the child can read the feedback and retry.
@@ -713,4 +723,65 @@ export function finishScrapeRun(
 
 export function getLatestScrapeRun(): ScrapeRunRow | undefined {
   return stmt("SELECT * FROM scrape_runs ORDER BY started_at DESC LIMIT 1").get() as ScrapeRunRow | undefined;
+}
+
+export interface RetryIdentity {
+  submissionId: string;
+  revision: number;
+  key: string;
+  attempt: number;
+}
+
+export interface RetryRecord {
+  exercise_key: string;
+  attempt: number;
+  deadline: number;
+  status: "pending" | "inconclusive" | "correct" | "incorrect";
+  hint: string;
+  answer: string;
+  photo: string | null;
+  evidence: string | null;
+}
+
+export function listExerciseRetries(submissionId: string, revision: number): RetryRecord[] {
+  return stmt(`SELECT * FROM exercise_retries WHERE submission_id = ? AND revision = ?
+    ORDER BY attempt`).all(submissionId, revision) as unknown as RetryRecord[];
+}
+
+export function claimExerciseRetry(id: RetryIdentity, deadline: number, answer: string, version: number) {
+  return stmt(`INSERT INTO exercise_retries (submission_id, revision, exercise_key, attempt, deadline, answer)
+    SELECT s.id, s.revision, ?, ?, ?, ? FROM submissions s JOIN homework_items h ON h.id = s.homework_id
+    WHERE s.id = ? AND s.revision = ? AND h.done_at IS NULL AND h.completion_version = ?
+    ON CONFLICT DO NOTHING`).run(id.key, id.attempt, deadline, answer, id.submissionId, id.revision, version).changes === 1;
+}
+
+// Persist the attempt and any assignment completion under the same revision/version guard.
+export function finishExerciseRetry(id: RetryIdentity, version: number, outcome: {
+  status: RetryRecord["status"]; hint: string; evidence: string | null; photo: string | null;
+}, coversAssignment: boolean) {
+  const db = getDb();
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const current = stmt(`SELECT s.user_id, s.homework_id FROM submissions s JOIN homework_items h ON h.id = s.homework_id
+      WHERE s.id = ? AND s.revision = ? AND h.done_at IS NULL AND h.completion_version = ?`)
+      .get(id.submissionId, id.revision, version);
+    if (!current) {
+      db.exec("ROLLBACK");
+      return false;
+    }
+    const result = stmt(`UPDATE exercise_retries SET status = CASE WHEN deadline <= ? THEN 'inconclusive' ELSE ? END,
+      hint = ?, evidence = ?, photo = ? WHERE submission_id = ? AND revision = ? AND exercise_key = ? AND attempt = ?
+      AND status = 'pending' RETURNING status`).get(Date.now(), outcome.status, outcome.hint, outcome.evidence, outcome.photo,
+      id.submissionId, id.revision, id.key, id.attempt);
+    if (result?.status === "correct" && coversAssignment) {
+      stmt(`UPDATE submissions SET ai_done = 1, ai_correct = 1, ai_can_verify_correctness = 1, ai_needs_clearer_photo = 0,
+        ai_summary = 'Visos užduoties dalys patikrintos.', ai_needs_work = '[]' WHERE id = ?`).run(id.submissionId);
+      markHomeworkDone(String(current.homework_id), String(current.user_id), "ai");
+    }
+    db.exec("COMMIT");
+    return Boolean(result);
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
 }

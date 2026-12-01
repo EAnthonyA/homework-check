@@ -1,3 +1,4 @@
+import type { ExerciseResult } from "@/lib/exercise-progress";
 import type { Role } from "@/lib/repo";
 
 export interface SessionProp {
@@ -24,6 +25,9 @@ export interface AssessmentEvidence {
 }
 
 export interface SubmissionView {
+  exercises: ExerciseResult[];
+  knownScope: boolean;
+  retryEvidence: Array<{ key: string; attempt: number; answer: string; photo: string | null; readings: AssessmentEvidence[] }>;
   userId: string;
   userName: string;
   imagePath: string;

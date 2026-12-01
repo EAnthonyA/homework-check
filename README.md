@@ -163,3 +163,17 @@ via `env_file`).
 - `src/app/api/` — route handlers (auth, homework, scrape, upload)
 - `src/app/` + `src/components/` — UI (parent dashboard, kid view, settings)
 - `src/i18n/` — Lithuanian + English strings
+
+### Guided exercise retries
+
+The homework API derives exercise results from the saved model readings. Each model
+stores up to 100 individual checks. An omitted or ambiguous reading stays
+unverified. A focused check has a separate 60-second budget and is identified by
+submission, photo revision, exercise and attempt number. It can complete the
+worksheet when both original readings list the same full assignment and every
+required exercise has an independently confirmed correct answer.
+
+The parent endpoint `/api/homework/quality` reports `focusedRetries.attempts`,
+`focusedRetries.resolved` (confirmed correct or incorrect), and
+`worksheetResubmissions.count` over the report period. Full photo submissions
+after the first count separately from focused checks and task-text edits.

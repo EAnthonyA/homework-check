@@ -48,15 +48,7 @@ export function PhotoSubmission({ homeworkId, replacing, imagePaths, onResult, v
       clearPhotos();
       onResult(result.completed
         ? "AI patvirtino, kad darbas atliktas teisingai. Nuotraukos išsaugotos istorijoje."
-        : result.ai?.needsClearerPhoto
-          ? "AI perskaitymai nesutapo. Pridėk tiesią, stambią užduoties nuotrauką, kur aiškiai matosi visi skaičiai ir raidės."
-        : result.ai?.done === false
-          ? "Peržiūrėk vertinimą prie užduoties ir pridėk trūkstamas nuotraukas."
-        : result.ai?.canVerifyCorrectness === false
-          ? "Kad AI galėtų patikrinti atsakymus, pridėk užduočių puslapio nuotrauką su klausimais."
-        : result.ai?.done && result.ai.correct === false
-          ? "AI rado klaidų. Perskaityk komentarą prie užduoties, pataisyk ir pateik iš naujo."
-          : "Nuotraukos išsaugotos. Peržiūrėk vertinimą prie užduoties.");
+        : "Nuotraukos išsaugotos. Peržiūrėk vertinimą prie užduoties.");
       queryClient.invalidateQueries({ queryKey: ["homework"] });
     },
     onError: (cause) => setError(cause.message),

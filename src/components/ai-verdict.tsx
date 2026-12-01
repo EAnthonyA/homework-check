@@ -1,3 +1,4 @@
+import { progressLabel } from "@/lib/exercise-progress";
 import type { SubmissionView } from "./types";
 
 // Renders the AI evaluation as a teacher's hand-written margin note.
@@ -44,6 +45,22 @@ function styleFor(v: Verdict) {
   return styles.done;
 }
 
+function ProgressVerdict({ submission, compact }: { submission: SubmissionView; compact: boolean }) {
+  const confirmed = submission.exercises.filter(item => item.status === "correct" || item.status === "incorrect");
+  return <div className="mt-2">
+    <span className="font-hand text-2xl text-ink">{progressLabel(submission.exercises)}</span>
+    {!compact && confirmed.map(item => <p key={item.key} className="mt-1 text-sm text-ink-soft">
+      {item.part} · {item.status === "correct" ? "Teisingai" : "Reikia pataisyti"}
+    </p>)}
+  </div>;
+}
+
+function verdictGlyph(style: ReturnType<typeof styleFor>) {
+  if (style === styles.right) return "✓";
+  if (style === styles.error) return "—";
+  return style === styles.notDone ? "✗" : "△";
+}
+
 export function AiVerdict({
   submission,
   compact = false,
@@ -52,11 +69,12 @@ export function AiVerdict({
   compact?: boolean;
 }) {
   const v = resolveVerdict(submission);
+  if (submission.exercises.length && submission.aiCorrect !== true) return <ProgressVerdict submission={submission} compact={compact} />;
   if (v.kind === "none") return null;
 
   const s = styleFor(v);
 
-  const glyph = s === styles.error ? "—" : s === styles.right ? "✓" : s === styles.notDone ? "✗" : "△";
+  const glyph = verdictGlyph(s);
 
   if (compact) {
     return (

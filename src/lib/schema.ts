@@ -57,6 +57,21 @@ CREATE TABLE IF NOT EXISTS submissions (
   UNIQUE(user_id, homework_id)
 );
 
+CREATE TABLE IF NOT EXISTS exercise_retries (
+  submission_id TEXT NOT NULL REFERENCES submissions(id) ON DELETE CASCADE,
+  revision INTEGER NOT NULL,
+  exercise_key TEXT NOT NULL,
+  attempt INTEGER NOT NULL,
+  started_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  deadline INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  answer TEXT NOT NULL,
+  photo TEXT,
+  hint TEXT NOT NULL DEFAULT '',
+  evidence TEXT,
+  PRIMARY KEY (submission_id, revision, exercise_key, attempt)
+);
+
 CREATE TABLE IF NOT EXISTS homework_events (
   id TEXT PRIMARY KEY,
   homework_id TEXT NOT NULL REFERENCES homework_items(id) ON DELETE CASCADE,
