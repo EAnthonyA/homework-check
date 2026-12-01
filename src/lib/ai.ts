@@ -2,6 +2,7 @@
 // lazy-food Python backend (google-genai + GEMINI_API_KEY + Flash vision model).
 // Only server-side (route handlers / scripts) may import this module.
 import { GoogleGenAI, MediaResolution } from "@google/genai";
+import { randomUUID } from "node:crypto";
 import { sanitizeFreeText } from "./sanitize";
 import type { HelpTurn } from "./starting-help-history";
 import { reconcileHomeworkEvaluations, unconfirmedHomeworkEvaluation, sameCorrectEvidence } from "./homework-evaluation";
@@ -77,6 +78,10 @@ export function isAiConfigured(): boolean {
 
 function visionModel(): string {
   return process.env.GEMINI_VISION_MODEL?.trim() || "gemini-3.8-flash";
+}
+
+function verifierModel(): string {
+  return process.env.GEMINI_VERIFIER_MODEL?.trim() || "gemini-3.1-pro-preview";
 }
 
 function imageResolution(): MediaResolution {
@@ -271,13 +276,39 @@ export function evaluateHomeworkImages(input: HomeworkImagesInput): Promise<Home
 }
 
 // Every grading entry point uses this policy, including manual task corrections.
-export async function evaluateHomeworkSubmission(input: HomeworkImagesInput): Promise<HomeworkEvaluation> {
-  const deadline = Date.now() + GRADING_DEADLINE_MS;
-  const initial = await evaluateImages(input, visionModel(), remainingGradingTime(deadline));
+async function logGradingStage<T>(id: string, stage: string, model: string, run: () => Promise<T>): Promise<T> {
+  const started = Date.now();
+  console.info("[grading] stage started", JSON.stringify({ id, stage, model }));
+  try {
+    const result = await run();
+    console.info("[grading] stage completed", JSON.stringify({ id, stage, model, elapsedMs: Date.now() - started }));
+    return result;
+  } catch (error) {
+    const status = typeof error === "object" && error !== null && "status" in error ? error.status : undefined;
+    console.error("[grading] stage failed", JSON.stringify({
+      id, stage, model, elapsedMs: Date.now() - started,
+      errorName: error instanceof Error ? error.name : "unknown",
+      timedOut: error instanceof Error && (error.message === "AI evaluation timed out" || error.message === "AI grading deadline exceeded"),
+      status: typeof status === "number" ? status : undefined,
+    }));
+    throw error;
+  }
+}
 
-  if (input.manualTaskText && initial.done && initial.correct === true && initial.canVerifyCorrectness) {
+function needsManualVerification(input: HomeworkImagesInput, initial: HomeworkEvaluation): boolean {
+  return Boolean(input.manualTaskText && initial.done && initial.correct === true && initial.canVerifyCorrectness);
+}
+
+export async function evaluateHomeworkSubmission(input: HomeworkImagesInput, id: string = randomUUID()): Promise<HomeworkEvaluation> {
+  const deadline = Date.now() + GRADING_DEADLINE_MS;
+  const model = visionModel();
+  const verifier = verifierModel();
+  const initial = await logGradingStage(id, "initial", model, () => evaluateImages(input, model, remainingGradingTime(deadline)));
+
+  if (needsManualVerification(input, initial)) {
     try {
-      const verification = await verifyIncorrectHomeworkImages({ ...input, manualTaskText: null }, remainingGradingTime(deadline));
+      const verification = await logGradingStage(id, "manual_verification", verifier, () =>
+        verifyIncorrectHomeworkImages({ ...input, manualTaskText: null }, remainingGradingTime(deadline)));
       if (sameCorrectEvidence(initial, verification)) {
         return { ...initial, debug: { ...initial.debug, manualTaskVerified: true, verification: verification.debug } };
       }
@@ -288,10 +319,12 @@ export async function evaluateHomeworkSubmission(input: HomeworkImagesInput): Pr
   if (initial.correct !== false) return initial;
 
   try {
-    const verification = await verifyIncorrectHomeworkImages(input, remainingGradingTime(deadline));
+    const verification = await logGradingStage(id, "verification", verifier, () =>
+      verifyIncorrectHomeworkImages(input, remainingGradingTime(deadline)));
     if (verification.done && verification.correct === true && verification.canVerifyCorrectness && !input.manualTaskText) {
       const focusParts = initial.debug.checks.filter((check) => check.verdict === "incorrect").map((check) => check.part);
-      const recheck = await evaluateImages({ ...input, focusParts }, visionModel(), remainingGradingTime(deadline));
+      const recheck = await logGradingStage(id, "focused_recheck", model, () =>
+        evaluateImages({ ...input, focusParts }, model, remainingGradingTime(deadline)));
       if (sameCorrectEvidence(verification, recheck)) {
         return {
           ...verification,
@@ -309,7 +342,7 @@ export async function evaluateHomeworkSubmission(input: HomeworkImagesInput): Pr
 // Called only after the initial result is negative. It receives the original
 // evidence but not the first model's transcription, so it can catch OCR errors.
 export async function verifyIncorrectHomeworkImages(input: HomeworkImagesInput, timeoutMs = 60_000): Promise<HomeworkEvaluation> {
-  const model = process.env.GEMINI_VERIFIER_MODEL?.trim() || "gemini-3.1-pro-preview";
+  const model = verifierModel();
 
   if (model === visionModel()) {
     throw new Error("An independent verifier model must differ from the primary model");

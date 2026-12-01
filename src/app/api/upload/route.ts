@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { randomUUID } from "node:crypto";
 import { getSession } from "@/lib/auth";
 import { getHomeworkById, getSubmission, commitSubmission } from "@/lib/repo";
 import { saveUpload, discardUnsavedUploads, loadUpload } from "@/lib/uploads";
@@ -61,12 +62,13 @@ async function readSelection(request: Request, userId: string) {
 async function evaluateSelection(
   homework: NonNullable<ReturnType<typeof getHomeworkById>>,
   images: Array<{ imageBytes: Uint8Array; mimeType: string }>,
+  requestId: string,
 ): Promise<{ ai: HomeworkEvaluation | null; aiError: string | null }> {
   if (!isAiConfigured()) return { ai: null, aiError: null };
   try {
     const ai = await evaluateHomeworkSubmission({
       images, subject: homework.subject, description: homework.description, details: homework.details,
-    });
+    }, requestId);
     return { ai, aiError: null };
   } catch (error) {
     console.error("[ai] homework evaluation failed:", error);
@@ -116,12 +118,19 @@ function saveEvaluation(
 }
 
 export async function POST(request: Request) {
+  const requestId = randomUUID();
+  const started = Date.now();
   const session = await getSession();
   if (!session) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
 
+  console.info("[upload] received", JSON.stringify({ requestId }));
   const selection = await readSelection(request, session.id);
-  if (selection instanceof NextResponse) return selection;
+  if (selection instanceof NextResponse) {
+    console.info("[upload] rejected", JSON.stringify({ requestId, status: selection.status, elapsedMs: Date.now() - started }));
+    return selection;
+  }
   const { homework, retained, files } = selection;
+  console.info("[upload] accepted", JSON.stringify({ requestId, fileCount: files.length, retainedCount: retained.length, totalBytes: files.reduce((total, file) => total + file.size, 0) }));
 
   const savedPaths: string[] = [];
   const imagePaths: string[] = [...retained];
@@ -147,7 +156,7 @@ export async function POST(request: Request) {
       imageBytes: new Uint8Array(await file.arrayBuffer()),
       mimeType: file.type,
     })));
-    const { ai, aiError } = await evaluateSelection(homework, [...retainedImages, ...newImages]);
+    const { ai, aiError } = await evaluateSelection(homework, [...retainedImages, ...newImages], requestId);
 
     committed = saveEvaluation(selection, session.id, imagePaths, ai, aiError);
     if (!committed) {
@@ -165,5 +174,6 @@ export async function POST(request: Request) {
     );
   } finally {
     if (!committed) discardUnsavedUploads(savedPaths);
+    console.info("[upload] finished", JSON.stringify({ requestId, committed, elapsedMs: Date.now() - started }));
   }
 }
