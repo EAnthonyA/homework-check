@@ -29,6 +29,7 @@ function cleanReading(value: string) {
 export function exerciseKey(part: string) {
   if (!part || part.length >= 100 || /neįskaitom/iu.test(part)) return "";
   return part.normalize("NFKC").toLowerCase()
+    .replace(/^\s*u(?=\d)/u, "")
     .replace(/\bgrammar\b|užduoties|užduotis|dalis|pratimas|pratimo/gu, "")
     .match(/[\p{L}\p{N}]+/gu)?.join("-") ?? "";
 }
@@ -37,8 +38,18 @@ export function questionReading(value: string) {
   return cleanReading(value).replace(/^\d+\s*\(\d+\)\s*[.):]\s*/u, "").replace(/\.$/u, "");
 }
 
-export function answerReading(value: string) {
-  return cleanReading(value).replace(/^(?:atsakymas|answer)\s*:\s*/iu, "");
+export function asksForThreeIntegers(question: string) {
+  return /\btris\b/iu.test(question) && /(?:ženkl|sveik|natūral)\p{L}*\s+skaičius/iu.test(question);
+}
+
+export function answerReading(value: string, question = "") {
+  const answer = cleanReading(value).replace(/^(?:atsakymas|answer)\s*:\s*/iu, "");
+
+  if (asksForThreeIntegers(question) && /^[+-]?\d+(?:(?:\s*[,;]\s*|\s+)[+-]?\d+){2}$/u.test(answer)) {
+    return answer.split(/\s*[,;]\s*|\s+/u).join(" ");
+  }
+
+  return answer;
 }
 
 function unreadable(value: string) {
@@ -49,7 +60,7 @@ function classify(first: Check, second: Check): ExerciseStatus {
   if ([first.questionRead, second.questionRead].some(unreadable)) return "unreadable";
   if (questionReading(first.questionRead) !== questionReading(second.questionRead)) return "disputed";
   if ([first.answerRead, second.answerRead].some(unreadable)) return "unreadable";
-  if (answerReading(first.answerRead) !== answerReading(second.answerRead)) return "conflicting";
+  if (answerReading(first.answerRead, first.questionRead) !== answerReading(second.answerRead, second.questionRead)) return "conflicting";
   if (first.verdict !== second.verdict || first.verdict === "unverifiable") return "disputed";
   return first.verdict;
 }
@@ -123,6 +134,9 @@ export function progressLabel(parts: ExerciseResult[]) {
 export function nextExercise(results: ExerciseResult[]) {
   const pending = results.find(item => item.retry === "pending");
   if (pending) return pending;
+  const inProgress = results.find(item => item.attempt > 0 && item.action);
+  if (inProgress) return inProgress;
+
   for (const action of ["revise", "clarify", "photo", "recheck"]) {
     const next = results.find(item => item.action === action);
     if (next) return next;

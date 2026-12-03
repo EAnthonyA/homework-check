@@ -3,7 +3,7 @@
 import { useState, type FormEvent } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Check, Camera } from "lucide-react";
-import { nextExercise, printedChoices, progressLabel, type ExerciseResult } from "@/lib/exercise-progress";
+import { asksForThreeIntegers, nextExercise, printedChoices, progressLabel, type ExerciseResult } from "@/lib/exercise-progress";
 import type { SubmissionView } from "./types";
 
 function PrintedChoices({ item, select, disabled }: { item: ExerciseResult; select: (value: string) => void; disabled: boolean }) {
@@ -21,13 +21,22 @@ function PhotoLabel({ item, photo }: { item: ExerciseResult; photo: File | null 
   return item.action === "photo" ? "Įkelk šios dalies sąlygos nuotrauką iš arčiau" : "Arba pridėk šios dalies nuotrauką";
 }
 
+function answerLabel(item: ExerciseResult) {
+  if (item.action === "revise") return "Pataisytas atsakymas";
+  if (asksForThreeIntegers(item.question)) {
+    return "Įrašyk tris galutinius skaičius iš savo sąsiuvinio. Perbrauktus praleisk.";
+  }
+
+  return "Ką parašei?";
+}
+
 function RetryForm({ item, submit, pending }: {
   item: ExerciseResult; submit: (form: FormData) => void; pending: boolean;
 }) {
   const [answer, setAnswer] = useState("");
   const [photo, setPhoto] = useState<File | null>(null);
   const acceptsText = item.action === "revise" || item.action === "clarify";
-  const label = item.action === "revise" ? "Pataisytas atsakymas" : "Ką parašei?";
+
   function onSubmit(event: FormEvent) {
     event.preventDefault();
     const form = new FormData();
@@ -41,7 +50,7 @@ function RetryForm({ item, submit, pending }: {
       {item.hint && <p className="text-sm leading-relaxed text-ink">{item.hint}</p>}
       {item.question && <p className="break-words border-l-2 border-rule pl-3 text-sm text-ink-soft">{item.question}</p>}
       {acceptsText && !photo && <label className="block text-sm font-semibold text-ink">
-        {label}
+        {answerLabel(item)}
         <input value={answer} maxLength={500} onChange={event => setAnswer(event.target.value)} disabled={pending}
           className="mt-1.5 block min-h-11 w-full rounded-lg border border-rule bg-sheet px-3 text-base font-normal" />
       </label>}
