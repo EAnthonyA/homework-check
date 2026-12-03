@@ -1,4 +1,4 @@
-import { MAX_EXERCISES, parseInventory, reconcileExercises, sameInventory, type ExerciseResult } from "./exercise-progress";
+import { exerciseKey, questionReading, MAX_EXERCISES, parseInventory, reconcileExercises, sameInventory, type ExerciseResult } from "./exercise-progress";
 import { listExerciseRetries, type RetryRecord, type SubmissionWithUser } from "./repo";
 import { sanitizeFreeText } from "./sanitize";
 
@@ -75,17 +75,44 @@ function parseDebug(value: string | null) {
 }
 
 function applyAttempts(results: ExerciseResult[], retries: RetryRecord[]) {
-  const latest = new Map(retries.map(row => [row.exercise_key, row]));
-  return results.map((item): ExerciseResult => {
-    const row = latest.get(item.key);
-    if (!row) return item;
-    if (row.status === "correct" || row.status === "incorrect") {
-      return { ...item, status: row.status, hint: row.hint, attempt: row.attempt, retry: "resolved",
-        action: row.status === "incorrect" ? "revise" : null };
-    }
-    const pending = row.status === "pending" && row.deadline > Date.now();
-    return { ...item, status: "unchecked", hint: "", action: null, attempt: row.attempt, retry: pending ? "pending" : "inconclusive" };
-  });
+  const byKey = new Map(results.map(item => [item.key, item]));
+
+  for (const row of retries) {
+    const key = exerciseKey(row.exercise_key);
+    const item = byKey.get(key);
+    if (item) byKey.set(key, applyAttempt(item, row));
+  }
+
+  return [...byKey.values()];
+}
+
+function applyAttempt(item: ExerciseResult, row: RetryRecord): ExerciseResult {
+  const attempt = row.attempt;
+
+  if (row.status === "correct" || row.status === "incorrect") {
+    return { ...item, status: row.status, hint: row.hint, attempt, retry: "resolved",
+      action: row.status === "incorrect" ? "revise" : null };
+  }
+
+  if (row.status === "inconclusive" && !row.answer) {
+    const clarification = focusedClarification(item, row);
+    if (clarification) return { ...clarification, attempt };
+  }
+
+  const pending = row.status === "pending" && row.deadline > Date.now();
+  return { ...item, status: "unchecked", hint: "", action: null, attempt, retry: pending ? "pending" : "inconclusive" };
+}
+
+function focusedClarification(item: ExerciseResult, row: RetryRecord) {
+  const { readings } = parentRetryEvidence(row);
+  if (readings.length !== 2 || readings.some(reading => reading.checks.length !== 1 || reading.checksTruncated)) return null;
+
+  const [first, second] = readings;
+  const result = reconcileExercises(first, second).find(part => part.key === item.key);
+  if (result?.action !== "clarify" || !result.question) return null;
+  if (item.question && questionReading(item.question) !== questionReading(result.question)) return null;
+
+  return result;
 }
 
 function parentRetryEvidence(row: RetryRecord) {

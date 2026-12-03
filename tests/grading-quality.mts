@@ -19,6 +19,7 @@ const screenshots = mkdtempSync(path.join(tmpdir(), "homework-quality-results-")
 const db = new DatabaseSync(path.join(directory, "app.db"));
 const secret = randomUUID();
 const fixtures = [
+  { id: "numbers", subject: "Matematika", description: "Atlik 343 a ir b dalis.", question: "Parašykite tris didžiausius dviženklius skaičius, kurie yra skaičiaus 7 kartotiniai.", answer: "98, 91, 84", fixed: "" },
   { id: "journey", subject: "Anglų kalba", description: "Atlik antro pratimo klausimus.", question: "2 (1–4). Complete the questions.", answer: "Do / Does / Does", fixed: "" },
   { id: "correct", subject: "Matematika", description: "Apskaičiuok 12 + 7.", question: "1. Apskaičiuok 12 + 7.", answer: "19", fixed: "" },
   { id: "grammar", subject: "Anglų kalba", description: "Atlik 2 pratimo 5 klausimą.", question: "2 (5). ___ Dan and Lisa watch TV?", answer: "Does", fixed: "Do" },
@@ -58,6 +59,32 @@ function evaluation(id: string, corrected: boolean, verifier: boolean) {
       assignedParts: missing ? [] : [part], checks: missing ? [] : [{ part, verdict: wrong ? "incorrect" : "correct",
         questionRead: fixture.question, answerRead: corrected ? fixture.fixed : fixture.answer, reason: summary }] },
   };
+}
+
+function numbersEvaluation(verifier: boolean, focus: { part: string; verifiedQuestion: string; answer: string } | null) {
+  const fixture = fixtures.find(item => item.id === "numbers")!;
+  const part = verifier ? "U343 a)" : "343 a)";
+  const question = fixture.question;
+  const secondQuestion = "Parašykite mažiausią triženklį skaičiaus 3 kartotinį.";
+  const base = evaluation("numbers", false, verifier);
+  const a = { part, questionRead: verifier && !focus ? question.slice(15) : question,
+    answerRead: verifier ? fixture.answer : "89, 97, 84", verdict: verifier ? "correct" : "incorrect", reason: "" };
+  const b = { part: "343 b)", questionRead: verifier && !focus ? "b) " + secondQuestion : secondQuestion,
+    answerRead: "102", verdict: "correct", reason: "" };
+
+  if (!focus) {
+    return { ...base, correct: false, debug: { ...base.debug, assignedParts: [part, b.part], checks: [a, b] } };
+  }
+
+  const check = focus.part.includes("b") ? b : a;
+  if (focus.answer) {
+    assert.equal(focus.verifiedQuestion, question);
+    const numbers = focus.answer.split(/[;,\s]+/u);
+    check.answerRead = numbers.join(verifier ? "; " : ", ");
+    check.verdict = numbers.join(" ") === "98 91 84" ? "correct" : "incorrect";
+  }
+  return { ...base, correct: check.verdict === "correct", needsWork: [part + " — Patikrink, ar kiekvienas skaičius dalijasi iš 7."],
+    debug: { ...base.debug, assignedParts: [check.part], checks: [check] } };
 }
 
 async function launchApp(env: NodeJS.ProcessEnv) {
@@ -163,7 +190,9 @@ async function main() {
           return;
         }
         let result = fixture.id === "journey" ? englishWorksheet(verifier) : evaluation(fixture.id, fixture.corrected, verifier);
-        if (focus) {
+        if (fixture.id === "numbers") {
+          result = numbersEvaluation(verifier, focus);
+        } else if (focus) {
           if (verifier && holdVerifier) await holdVerifier();
           const check = result.debug.checks.find(item => item.part === focus.part) ?? result.debug.checks[0];
           const answer = focus.answer || (focus.hasPhoto ? "Do" : check.answerRead);
@@ -213,7 +242,7 @@ async function main() {
   await context.addCookies([{ name: "auth-token", value: token, url: base }]);
   let failed = 0;
 
-  for (const fixture of fixtures.filter((item) => !live || !["journey", "unclear", "unavailable"].includes(item.id))) {
+  for (const fixture of fixtures.filter((item) => !live || !["numbers", "journey", "unclear", "unavailable"].includes(item.id))) {
     db.prepare("INSERT INTO homework_items (id, source_id, subject, description, due_date) VALUES (?,?,?,?,?)")
       .run(fixture.id, fixture.id, fixture.subject, fixture.description, "2020-01-01");
     if (fixture.id === "journey") db.prepare("INSERT INTO homework_items (id, source_id, subject, description, due_date) VALUES (?,?,?,?,?)")
@@ -260,6 +289,33 @@ async function main() {
         await card.scrollIntoViewIfNeeded();
         await page.screenshot({ path: path.join(screenshots, name + ".png"), animations: "disabled" });
       };
+      if (fixture.id === "numbers") {
+        assert.equal(result.completed, false);
+        await snapshot("numbers-01-recheck");
+        await retryButton.click();
+        const entry = card.getByLabel(/Įrašyk tris galutinius skaičius/);
+        await entry.waitFor();
+        await page.reload();
+        assert.equal(await entry.inputValue(), "");
+        await snapshot("numbers-02-enter");
+        await entry.fill("98 97 84");
+        await retryButton.click();
+        const revised = card.getByLabel("Pataisytas atsakymas");
+        await revised.waitFor();
+        await snapshot("numbers-03-hint");
+        await revised.fill("98; 91; 84");
+        await snapshot("numbers-04-corrected");
+        await retryButton.click();
+        await card.getByText("343 b)", { exact: true }).waitFor();
+        assert.match(await card.innerText(), /Teisingai atlikai · 343 a\)/);
+        await snapshot("numbers-05-next");
+        await retryButton.click();
+        await page.getByText("Visos užduoties dalys patikrintos. Darbas išsaugotas istorijoje.").scrollIntoViewIfNeeded();
+        await page.screenshot({ path: path.join(screenshots, "numbers-06-complete.png") });
+        assert.equal(db.prepare("SELECT done_source FROM homework_items WHERE id='numbers'").get()?.done_source, "ai");
+        console.log("PASS numeric clarification, hint, saved progress and completion");
+        continue;
+      }
       if (fixture.id === "journey") {
         assert.equal(result.completed, false);
         await card.getByRole("heading", { name: "Dalis darbo patikrinta" }).waitFor();

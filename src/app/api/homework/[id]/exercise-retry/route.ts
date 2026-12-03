@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { getSession } from "@/lib/auth";
 import { evaluateExercise } from "@/lib/ai";
-import { nextExercise, RETRY_BUDGET_MS, type ExerciseResult } from "@/lib/exercise-progress";
+import { exerciseKey, nextExercise, RETRY_BUDGET_MS, type ExerciseResult } from "@/lib/exercise-progress";
 import { claimExerciseRetry, finishExerciseRetry, getHomeworkById, getSubmission, listExerciseRetries, type HomeworkRow, type RetryIdentity } from "@/lib/repo";
 import { sanitizeFreeText } from "@/lib/sanitize";
 import { submissionView } from "@/lib/submission-view";
@@ -38,8 +38,8 @@ function validateAction(exercise: ExerciseResult, input: RetryInput) {
 async function grade(homework: HomeworkRow, view: ReturnType<typeof submissionView>, part: ExerciseResult,
   input: RetryInput, photo: string | null, deadline: number, submissionId: string) {
   const priorPhotos = listExerciseRetries(submissionId, input.revision)
-    .filter(attempt => attempt.exercise_key === input.key && attempt.attempt < input.attempt
-      && attempt.status === "incorrect" && attempt.photo)
+    .filter(attempt => exerciseKey(attempt.exercise_key) === input.key && attempt.attempt < input.attempt
+      && attempt.photo)
     .map(attempt => attempt.photo!)
     .slice(-7);
   const paths = [...view.imagePaths, ...priorPhotos];
@@ -51,7 +51,7 @@ async function grade(homework: HomeworkRow, view: ReturnType<typeof submissionVi
   try {
     return await Promise.race([
       evaluateExercise({ subject: homework.subject, description: homework.description, details: homework.details,
-        images, exercise: { part: part.part, answer: input.answer, hasPhoto: Boolean(photo), priorPhotoCount: priorPhotos.length, action: part.action! },
+        images, exercise: { verifiedQuestion: part.question, part: part.part, answer: input.answer, hasPhoto: Boolean(photo), priorPhotoCount: priorPhotos.length, action: part.action! },
       }, part.question, randomUUID(), remaining),
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("Retry expired")), remaining); }),
     ]);

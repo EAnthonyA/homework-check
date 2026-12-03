@@ -883,3 +883,33 @@ test("long worksheets retain readings beyond twenty, truncation disables whole-a
   assert.equal(result.debug.checks.length, MAX_EXERCISES);
   assert.equal(result.correct, null);
 });
+
+test("number clarification opens directly for matching questions and recovers a saved recheck under the old U-prefixed key", () => {
+  const item = homework("handwritten-numbers");
+  const question = "Parašykite tris didžiausius dviženklius skaičius, kurie yra skaičiaus 7 kartotiniai.";
+  const primary = { model: "primary", assignedParts: ["U343 a)"], checks: [{
+    part: "U343 a)", questionRead: question, answerRead: "89, 97, 84", verdict: "incorrect",
+  }] };
+  const verification = { model: "verifier", assignedParts: ["343 a)"], checks: [{
+    part: "343 a)", questionRead: question, answerRead: "98, 91, 84", verdict: "correct",
+  }] };
+
+  repo.commitSubmission({
+    userId: "kid", homeworkId: item.id, imagePaths: ["/numbers.jpg"], aiDone: true, aiCorrect: null,
+    aiDebug: JSON.stringify({ ...primary, verification }),
+  }, 0);
+  const saved = repo.getSubmission("kid", item.id)!;
+  const read = () => submissionView(saved);
+  assert.equal(read().knownScope, true);
+  assert.deepEqual(read().exercises.map(part => [part.key, part.action]), [["343-a", "clarify"]]);
+
+  const id = { submissionId: saved.id, revision: 1, key: "u343-a", attempt: 1 };
+  assert.ok(repo.claimExerciseRetry(id, Date.now() + 60_000, "", 0));
+  assert.ok(repo.finishExerciseRetry(id, 0, {
+    status: "inconclusive", evidence: JSON.stringify([primary, verification]), hint: "", photo: null,
+  }, false));
+  const [part] = read().exercises;
+  assert.equal(part.action, "clarify");
+  assert.equal(part.attempt, 1);
+  assert.equal(part.question, question);
+});
