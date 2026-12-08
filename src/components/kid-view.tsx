@@ -144,7 +144,7 @@ function KidHomework({ item, index, today, mine, onResult }: {
         {closedRevision === mine.revision
           ? <button className="btn btn-outline" onClick={() => setClosedRevision(null)}>Peržiūrėti patikrintas dalis</button>
           : <ExerciseReview key={mine.revision} homeworkId={item.id} submission={mine}
-              helpRequested={item.helpRequests.some(request => request.userId === mine.userId)} onContinue={moveOn}
+              helpRequest={item.helpRequests.find(request => request.userId === mine.userId)} onContinue={moveOn}
               onComplete={() => onResult("Visos užduoties dalys patikrintos. Darbas išsaugotas istorijoje.")} />}
         <details className="mt-4 text-sm text-ink-soft">
           <summary className="cursor-pointer py-2">Pateikimas ir kiti veiksmai</summary>

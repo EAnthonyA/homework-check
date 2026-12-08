@@ -70,19 +70,24 @@ function RetryForm({ item, submit, pending }: {
   );
 }
 
-function UnresolvedExercises({ homeworkId, parts, requested, onContinue }: {
+function UnresolvedExercises({ homeworkId, parts, existingRequest, onContinue }: {
   homeworkId: string;
   parts: string[];
-  requested: boolean;
+  existingRequest?: { part: string; question: string };
   onContinue: () => void;
 }) {
   const cache = useQueryClient();
+  const savedParts = existingRequest?.part.split(", ").filter(Boolean) ?? [];
+  const missingParts = parts.filter(part => !savedParts.includes(part));
+  const requested = Boolean(existingRequest && missingParts.length === 0);
+  const updatedParts = [...savedParts, ...missingParts].join(", ");
   const request = useMutation({
     mutationFn: async () => {
+      if (updatedParts.length > 600) throw new Error("Per daug dalių. Paprašyk tėvų peržiūrėti darbą.");
       const response = await fetch(`/api/homework/${homeworkId}/help-request`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ part: parts.join(", "), question: "AI nepavyko patikrinti. Peržiūrėkite šias dalis." }),
+        body: JSON.stringify({ part: updatedParts, question: existingRequest?.question || "AI nepavyko patikrinti. Peržiūrėkite šias dalis." }),
       });
       if (!response.ok) throw new Error("Nepavyko paprašyti pagalbos. Bandyk dar kartą.");
     },
@@ -95,7 +100,9 @@ function UnresolvedExercises({ homeworkId, parts, requested, onContinue }: {
       {requested
         ? <p className="mt-2 text-sm text-leaf-deep">Pagalbos prašymas matomas tėvams.</p>
         : <button type="button" className="btn btn-outline mt-3 w-full"
-            disabled={request.isPending} onClick={() => request.mutate()}>Paprašyti tėvų peržiūrėti</button>}
+            disabled={request.isPending} onClick={() => request.mutate()}>
+              {existingRequest ? "Atnaujinti pagalbos prašymą" : "Paprašyti tėvų peržiūrėti"}
+            </button>}
       {request.isError && <p role="alert" className="mt-2 text-sm text-pen-deep">{request.error.message}</p>}
       <button type="button" onClick={onContinue} className="mt-2 min-h-11 text-sm text-ink-soft underline">
         Grįžti prie kitų darbų
@@ -104,8 +111,8 @@ function UnresolvedExercises({ homeworkId, parts, requested, onContinue }: {
   );
 }
 
-export function ExerciseReview({ homeworkId, submission, helpRequested, onContinue, onComplete }: {
-  homeworkId: string; submission: SubmissionView; helpRequested: boolean; onContinue: () => void; onComplete: () => void;
+export function ExerciseReview({ homeworkId, submission, helpRequest, onContinue, onComplete }: {
+  homeworkId: string; submission: SubmissionView; helpRequest?: { part: string; question: string }; onContinue: () => void; onComplete: () => void;
 }) {
   const queryClient = useQueryClient();
   const next = nextExercise(submission.exercises);
@@ -140,7 +147,7 @@ export function ExerciseReview({ homeworkId, submission, helpRequested, onContin
         </div>
       )}
       {unresolved.length > 0 && (
-        <UnresolvedExercises homeworkId={homeworkId} parts={unresolved} requested={helpRequested} onContinue={onContinue} />
+        <UnresolvedExercises homeworkId={homeworkId} parts={unresolved} existingRequest={helpRequest} onContinue={onContinue} />
       )}
       {!next && !unresolved.length && (
         <div className="mt-4">
