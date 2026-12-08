@@ -819,6 +819,25 @@ test("tutor usage is limited per child and resets after an hour", () => {
   assert.equal(repo.consumeTutorRequest("kid", start + 3_600_001), true);
 });
 
+test("frequency scales preserve agreement and distinguish conflicting clues and answers", async () => {
+  const { reconcileExercises } = await import("../src/lib/exercise-progress");
+  const check = {
+    part: "2 (2)", questionRead: "2 The classes are fun. (■■■■■■)", answerRead: "we have classes always",
+    verdict: "incorrect" as const, reason: "",
+  };
+  const first = { model: "primary", checks: [check] };
+  function result(clue: string, answer = check.answerRead) {
+    const second = { ...check, part: "2 2", questionRead: "2 The classes are fun. " + clue, answerRead: answer };
+    return reconcileExercises(first, { model: "verifier", checks: [second] })[0];
+  }
+
+  assert.equal(result("(6/6 boxes)").action, "revise");
+  assert.equal(result("(6/6 boxes)").question, check.questionRead);
+  assert.equal(result("(5/6 boxes)").status, "disputed");
+  assert.equal(result("(6/7 boxes)").status, "disputed");
+  assert.equal(result("(6/6 boxes)", "we always have classes").action, "clarify");
+});
+
 test("reopening an English worksheet derives confirmed progress, one action, and omitted parts from stored evidence", async () => {
   const { englishWorksheet } = await import("./english-exercises.mjs");
   const { nextExercise } = await import("../src/lib/exercise-progress");
