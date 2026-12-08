@@ -35,7 +35,12 @@ export function exerciseKey(part: string) {
 }
 
 export function questionReading(value: string) {
-  return cleanReading(value).replace(/^\d+\s*\(\d+\)\s*[.):]\s*/u, "").replace(/\.$/u, "");
+  // Some readers count a trailing frequency scale instead of copying its squares.
+  // Preserve the total and only convert bars with all filled squares on the left.
+  return cleanReading(value)
+    .replace(/\((■+)(□*)\)(?=\.?$)/u, (_, filled: string, empty: string) =>
+      `(${filled.length}/${filled.length + empty.length} boxes)`)
+    .replace(/^\d+\s*\(\d+\)\s*[.):]\s*/u, "").replace(/\.$/u, "");
 }
 
 export function asksForThreeIntegers(question: string) {

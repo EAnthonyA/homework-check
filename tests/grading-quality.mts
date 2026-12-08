@@ -204,6 +204,7 @@ async function main() {
           const correct = focus.action !== "recheck" && !(fixture.id === "unclear" && focus.hasPhoto);
           result = { ...result, done: true, correct,
             debug: { ...result.debug, assignedParts: [focus.part], checks: [{ ...check, part: focus.part, answerRead: answer, verdict: correct ? "correct" : "incorrect" }] } };
+          if (fixture.id === "journey" && focus.part === "2 (4)" && verifier) result.debug.checks[0].verdict = "unverifiable";
           if (fixture.id === "journey" && focus.action === "clarify" && verifier) {
             result.debug.checks[0].verdict = "unverifiable";
             await new Promise<void>(resolve => { releaseClarification = resolve; });
@@ -343,14 +344,27 @@ async function main() {
         await card.getByText("Tikrinama ši dalis…").waitFor();
         await snapshot("04-reopened-retry");
         releaseClarification();
-        await card.getByText("Šios dalies patikrinti nepavyko. Gali tęsti.").waitFor();
+        await card.getByText("Liko nepatikrinta · 2 (3)").waitFor();
+        await card.getByText("2 (4)", { exact: true }).waitFor();
+        await retryButton.waitFor();
         await snapshot("05-can-continue");
+        await card.getByRole("button", { name: "Paprašyti tėvų peržiūrėti" }).click();
+        await page.reload();
+        await card.getByText("Pagalbos prašymas matomas tėvams.").waitFor();
+        await snapshot("05-help-requested");
+        await retryButton.click();
+        await card.getByText("Liko nepatikrinta · 2 (3), 2 (4)").waitFor();
+        await card.getByRole("button", { name: "Atnaujinti pagalbos prašymą" }).click();
+        await page.reload();
+        await card.getByText("Pagalbos prašymas matomas tėvams.").waitFor();
+        assert.equal(db.prepare("SELECT part FROM homework_help_requests WHERE homework_id='journey'").get()?.part, "2 (3), 2 (4)");
+        await snapshot("05-help-updated");
         await card.getByRole("button", { name: "Grįžti prie kitų darbų" }).click();
         await page.getByRole("button", { name: "Peržiūrėti patikrintas dalis" }).waitFor();
         assert.equal(await page.evaluate(() => (document.activeElement as HTMLElement)?.dataset.homework), "other");
         await page.screenshot({ path: path.join(screenshots, "06-other-homework.png"), animations: "disabled" });
         await page.reload();
-        await card.getByText("Šios dalies patikrinti nepavyko. Gali tęsti.").waitFor();
+        await card.getByText("Liko nepatikrinta · 2 (3), 2 (4)").waitFor();
         assert.equal(db.prepare("SELECT done_at FROM homework_items WHERE id='journey'").get()?.done_at, null);
         console.log("PASS saved English worksheet, corrected answer, clarification, duplicate and move on");
         continue;
@@ -426,6 +440,11 @@ async function main() {
       .setSubject("parent").setProtectedHeader({ alg: "HS256" }).setExpirationTime("1h").sign(new TextEncoder().encode(secret));
     await context.addCookies([{ name: "auth-token", value: parentToken, url: base }]);
     const quality = await context.newPage();
+    await quality.goto(base + "/dashboard");
+    const help = quality.locator("article").filter({ hasText: "Atlik antro pratimo klausimus." })
+      .filter({ hasText: "AI nepavyko patikrinti." });
+    await help.getByText("Užduotis: 2 (3), 2 (4)").scrollIntoViewIfNeeded();
+    await quality.screenshot({ path: path.join(screenshots, "10-parent-help.png") });
     await quality.goto(base + "/quality");
     await quality.getByText("Atskirų dalių pakartotiniai patikrinimai").scrollIntoViewIfNeeded();
     await quality.screenshot({ path: path.join(screenshots, "09-parent-diagnostics.png"), animations: "disabled" });

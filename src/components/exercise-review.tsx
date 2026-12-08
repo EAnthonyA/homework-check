@@ -70,13 +70,54 @@ function RetryForm({ item, submit, pending }: {
   );
 }
 
-export function ExerciseReview({ homeworkId, submission, onContinue, onComplete }: {
-  homeworkId: string; submission: SubmissionView; onContinue: () => void; onComplete: () => void;
+function UnresolvedExercises({ homeworkId, parts, existingRequest, onContinue }: {
+  homeworkId: string;
+  parts: string[];
+  existingRequest?: { part: string; question: string };
+  onContinue: () => void;
+}) {
+  const cache = useQueryClient();
+  const savedParts = existingRequest?.part.split(", ").filter(Boolean) ?? [];
+  const missingParts = parts.filter(part => !savedParts.includes(part));
+  const requested = Boolean(existingRequest && missingParts.length === 0);
+  const updatedParts = [...savedParts, ...missingParts].join(", ");
+  const request = useMutation({
+    mutationFn: async () => {
+      if (updatedParts.length > 600) throw new Error("Per daug dalių. Paprašyk tėvų peržiūrėti darbą.");
+      const response = await fetch(`/api/homework/${homeworkId}/help-request`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ part: updatedParts, question: existingRequest?.question || "AI nepavyko patikrinti. Peržiūrėkite šias dalis." }),
+      });
+      if (!response.ok) throw new Error("Nepavyko paprašyti pagalbos. Bandyk dar kartą.");
+    },
+    onSuccess: () => cache.invalidateQueries({ queryKey: ["homework"] }),
+  });
+
+  return (
+    <div className="mt-4 border-t border-dashed border-rule pt-3">
+      <p role="status" className="text-sm text-ink">Liko nepatikrinta · {parts.join(", ")}</p>
+      {requested
+        ? <p className="mt-2 text-sm text-leaf-deep">Pagalbos prašymas matomas tėvams.</p>
+        : <button type="button" className="btn btn-outline mt-3 w-full"
+            disabled={request.isPending} onClick={() => request.mutate()}>
+              {existingRequest ? "Atnaujinti pagalbos prašymą" : "Paprašyti tėvų peržiūrėti"}
+            </button>}
+      {request.isError && <p role="alert" className="mt-2 text-sm text-pen-deep">{request.error.message}</p>}
+      <button type="button" onClick={onContinue} className="mt-2 min-h-11 text-sm text-ink-soft underline">
+        Grįžti prie kitų darbų
+      </button>
+    </div>
+  );
+}
+
+export function ExerciseReview({ homeworkId, submission, helpRequest, onContinue, onComplete }: {
+  homeworkId: string; submission: SubmissionView; helpRequest?: { part: string; question: string }; onContinue: () => void; onComplete: () => void;
 }) {
   const queryClient = useQueryClient();
   const next = nextExercise(submission.exercises);
   const correct = submission.exercises.filter(item => item.status === "correct");
-  const inconclusive = submission.exercises.find(item => item.retry === "inconclusive");
+  const unresolved = submission.exercises.filter(item => item.retry === "inconclusive").map(item => item.part);
   const retry = useMutation({
     mutationFn: async (form: FormData) => {
       if (!next) return;
@@ -97,18 +138,21 @@ export function ExerciseReview({ homeworkId, submission, onContinue, onComplete 
         <Check size={16} className="shrink-0 self-start" aria-hidden="true" />
         <span><strong>Teisingai atlikai</strong> · {correct.map(item => item.part).join(", ")}</span>
       </p>}
-      {inconclusive || !next ? (
-        <div className="mt-4">
-          <p role="status" className="text-sm leading-relaxed text-ink">{inconclusive
-            ? "Šios dalies patikrinti nepavyko. Gali tęsti." : "Patikrintos dalys išsaugotos. Gali tęsti."}</p>
-          <button type="button" onClick={onContinue} className="btn btn-primary mt-3 w-full">Grįžti prie kitų darbų</button>
-        </div>
-      ) : (
+      {next && (
         <div className="mt-4 border-t border-dashed border-rule pt-3">
           <p className="font-display text-lg font-bold text-ink">{next.part}</p>
           {next.retry === "pending" ? <p role="status" className="mt-2 text-sm text-ink-soft">Tikrinama ši dalis…</p>
             : <RetryForm key={next.key + "-" + next.attempt} item={next} pending={retry.isPending} submit={form => retry.mutate(form)} />}
           {retry.isError && <p role="alert" className="mt-2 text-sm text-pen-deep">{retry.error.message}</p>}
+        </div>
+      )}
+      {unresolved.length > 0 && (
+        <UnresolvedExercises homeworkId={homeworkId} parts={unresolved} existingRequest={helpRequest} onContinue={onContinue} />
+      )}
+      {!next && !unresolved.length && (
+        <div className="mt-4">
+          <p role="status" className="text-sm text-ink">Patikrintos dalys išsaugotos. Gali tęsti.</p>
+          <button type="button" onClick={onContinue} className="btn btn-primary mt-3 w-full">Grįžti prie kitų darbų</button>
         </div>
       )}
     </section>
