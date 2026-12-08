@@ -2,7 +2,7 @@ import { z } from "zod";
 import { evaluateTypedExercises, isAiConfigured } from "@/lib/ai";
 import { getSession } from "@/lib/auth";
 import { MAX_EXERCISES, RETRY_BUDGET_MS } from "@/lib/exercise-progress";
-import { editChecklist, MAX_EXERCISE_ANSWER, MAX_EXERCISE_QUESTION, MAX_TEXT_CHECKS } from "@/lib/homework-checklist";
+import { type CheckedPart, editChecklist, MAX_EXERCISE_ANSWER, MAX_EXERCISE_QUESTION, MAX_TEXT_CHECKS } from "@/lib/homework-checklist";
 import {
   assignmentText, claimTextCheck, commitChecklistEdit, decideChecklistRemoval, finishTextCheck, getChecklist,
   getHomeworkById, getSubmission, getTextCheck, type ChecklistMutation, type TypedAnswer,
@@ -147,8 +147,8 @@ function repeatRequest(current: Exclude<Awaited<ReturnType<typeof currentSubmiss
   if (existing.request !== encoded) return conflict();
 
   if (existing.outcome) {
-    const { completed } = JSON.parse(existing.outcome) as { completed: boolean };
-    return Response.json({ completed });
+    const { completed, parts } = JSON.parse(existing.outcome) as { completed: boolean; parts?: CheckedPart[] };
+    return Response.json({ completed, parts });
   }
 
   if (existing.completion_version !== current.homework.completion_version) return conflict();

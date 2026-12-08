@@ -15,10 +15,12 @@ import { ConsultationsPanel } from "./consultations-panel";
 import { LearningFollowup } from "./learning-followup";
 import { TaskTextCorrection } from "./task-text-correction";
 import { DashboardTabs, SwipeableDashboardPanels, type DashboardTab } from "./dashboard-tabs";
+import { RetryResultDialog, type RetryResult } from "./retry-result-dialog";
 import { ExerciseReview } from "./exercise-review";
 import type { HomeworkItemView, SessionProp, SubmissionView, TodayResponse } from "./types";
 
 export function KidView({ session }: { session: SessionProp }) {
+  const [retryResult, setRetryResult] = useState<RetryResult | null>(null);
   const [notice, setNotice] = useState("");
   const [activeTab, setActiveTab] = useState<DashboardTab>("homework");
   const { data, isLoading, error } = useQuery<TodayResponse>({
@@ -36,6 +38,7 @@ export function KidView({ session }: { session: SessionProp }) {
   return (
     <main className="flex flex-1 flex-col pb-10">
       <Header session={session} />
+      {retryResult && <RetryResultDialog result={retryResult} dismiss={() => setRetryResult(null)} />}
       <section className="px-5 pt-8">
         <p className="font-hand text-[1.35rem] leading-none text-pen-deep">{formatDateHuman(vilniusDateString())}</p>
         <div className="mt-2 flex items-start justify-between gap-3">
@@ -75,7 +78,7 @@ export function KidView({ session }: { session: SessionProp }) {
         )}
         {data && <HomeworkSections items={data.items} today={data.date}>{(item, i) => (
           <KidHomework key={item.id} item={item} index={i} today={data.date}
-            mine={item.submissions.find(submission => submission.userId === session.id)} onResult={setNotice} />
+            mine={item.submissions.find(submission => submission.userId === session.id)} onResult={setNotice} onChecked={setRetryResult} />
         )}</HomeworkSections>}
         </div>
         <div
@@ -121,8 +124,9 @@ function FeedbackHelp({ homeworkId, submission }: { homeworkId: string; submissi
   </>;
 }
 
-function KidHomework({ item, index, today, mine, onResult }: {
+function KidHomework({ item, index, today, mine, onResult, onChecked }: {
   item: HomeworkItemView; index: number; today: string; mine?: SubmissionView; onResult: (message: string) => void;
+  onChecked: (result: RetryResult) => void;
 }) {
   const [closedRevision, setClosedRevision] = useState<number | null>(null);
   const checklist = mine?.checklist;
@@ -153,6 +157,7 @@ function KidHomework({ item, index, today, mine, onResult }: {
         {closedRevision === mine.revision
           ? <button className="btn btn-outline" onClick={() => setClosedRevision(null)}>Peržiūrėti patikrintas dalis</button>
           : <ExerciseReview key={mine.revision} homeworkId={item.id} revision={mine.revision} checklist={checklist}
+              onChecked={(parts, completed) => onChecked({ homeworkId: item.id, parts, completed })}
               schoolNote={[item.description, item.details].filter(Boolean).join(" ")}
               helpRequest={item.helpRequests.find(request => request.userId === mine.userId)} onContinue={moveOn}
               onComplete={() => onResult("Visos užduoties dalys patikrintos. Darbas išsaugotas istorijoje.")} />}

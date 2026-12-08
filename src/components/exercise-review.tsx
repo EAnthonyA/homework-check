@@ -1,16 +1,16 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useId, useState, type FormEvent } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Pencil, Plus, X } from "lucide-react";
-import { MAX_EXERCISE_ANSWER, MAX_EXERCISE_QUESTION, MAX_TEXT_CHECKS, type ChecklistExercise, type ChecklistView } from "@/lib/homework-checklist";
+import { ArrowDown, Pencil, Plus, X } from "lucide-react";
+import { MAX_EXERCISE_ANSWER, MAX_EXERCISE_QUESTION, MAX_TEXT_CHECKS, type CheckedPart, type ChecklistExercise, type ChecklistView } from "@/lib/homework-checklist";
 import { printedChoices } from "@/lib/exercise-progress";
 import { ChecklistProgress, ExerciseStatus } from "./checklist-progress";
 
 type Changes = { added: string[]; removed: string[]; confirm: boolean };
 type Draft = { answer?: string; question?: string; editing?: boolean };
 type Retry = { id: string; answer: string; questionOverride?: string };
-type MutationResult = { completed: boolean };
+type MutationResult = { completed: boolean; parts?: CheckedPart[] };
 
 function currentQuestion(exercise: ChecklistExercise, draft: Draft) {
   return draft.question ?? exercise.proposedQuestion ?? exercise.questionCorrection ?? exercise.question;
@@ -39,7 +39,8 @@ async function changeChecklist(homeworkId: string, method: "PATCH" | "POST", bod
   return result as MutationResult;
 }
 
-function ExerciseFields({ exercise, draft, change }: {
+function ExerciseFields({ exercise, draft, change, fieldId }: {
+  fieldId: string;
   exercise: ChecklistExercise;
   draft: Draft;
   change: (draft: Draft) => void;
@@ -68,12 +69,26 @@ function ExerciseFields({ exercise, draft, change }: {
           </button>
         </>
       )}
-      {exercise.hint && <p className="text-sm leading-relaxed text-ink-soft">{exercise.hint}</p>}
-      <label className="block text-sm font-semibold text-ink">
-        Tavo atsakymas
-        <textarea className="rounded-lg border border-rule bg-sheet px-3 py-2 mt-1.5 min-h-16 w-full text-base font-normal" value={draft.answer ?? exercise.answer}
-          required maxLength={MAX_EXERCISE_ANSWER} onChange={event => change({ answer: event.target.value })} />
-      </label>
+      <div id={fieldId} tabIndex={-1} className="scroll-mt-5">
+        {exercise.hint && (
+          <aside id={fieldId + "-hint"} className="rounded-lg border border-rule bg-paper px-3 py-2.5 text-ink">
+            <h4 className="text-sm font-bold text-pen-deep">Užuomina · {exercise.name}</h4>
+            <p className="mt-1 break-words leading-snug">{exercise.hint}</p>
+          </aside>
+        )}
+        <label className="mt-2 block text-sm font-semibold text-ink">
+          Tavo atsakymas
+          <textarea
+            name="answer"
+            aria-describedby={exercise.hint ? fieldId + "-hint" : undefined}
+            className="mt-1.5 min-h-16 w-full rounded-lg border border-rule bg-sheet px-3 py-2 text-base font-normal"
+            value={draft.answer ?? exercise.answer}
+            required
+            maxLength={MAX_EXERCISE_ANSWER}
+            onChange={event => change({ answer: event.target.value })}
+          />
+        </label>
+      </div>
       {choices.length > 0 && (
         <div className="flex flex-wrap gap-2">
           {choices.map(choice => <button key={choice} type="button" className="btn btn-outline"
@@ -84,7 +99,9 @@ function ExerciseFields({ exercise, draft, change }: {
   );
 }
 
-function ExerciseRow({ exercise, selected, checking, atLimit, toggle, draft, change }: {
+function ExerciseRow({ exercise, selected, checking, atLimit, toggle, draft, change, fieldPrefix, next }: {
+  fieldPrefix: string;
+  next?: ChecklistExercise;
   exercise: ChecklistExercise;
   selected: boolean;
   checking: boolean;
@@ -96,7 +113,7 @@ function ExerciseRow({ exercise, selected, checking, atLimit, toggle, draft, cha
   const done = exercise.status === "correct";
 
   return (
-    <li className="min-w-0">
+    <li data-exercise={exercise.id} className="min-w-0">
       <label className={`flex min-h-14 items-center gap-2.5 py-2 ${done ? "" : "cursor-pointer"}`}>
         {done ? <span className="w-5 shrink-0" /> : (
           <input type="checkbox" className="h-5 w-5 shrink-0 accent-pen-deep" checked={selected}
@@ -107,7 +124,13 @@ function ExerciseRow({ exercise, selected, checking, atLimit, toggle, draft, cha
           <ExerciseStatus exercise={exercise} checking={checking} />
         </span>
       </label>
-      {selected && !done && <ExerciseFields exercise={exercise} draft={draft} change={change} />}
+      {selected && !done && <ExerciseFields exercise={exercise} draft={draft} change={change} fieldId={fieldPrefix + exercise.id} />}
+      {next && (
+        <a href={"#" + fieldPrefix + next.id}
+          className="mb-3 inline-flex min-h-11 items-center gap-2 text-sm font-bold text-pen-deep underline underline-offset-2">
+          <ArrowDown size={16} aria-hidden="true" /> Toliau · {next.name}
+        </a>
+      )}
     </li>
   );
 }
@@ -206,7 +229,7 @@ function UnresolvedExercises({ homeworkId, parts, existingRequest, onContinue }:
   );
 }
 
-export function ExerciseReview({ homeworkId, revision, checklist, schoolNote, helpRequest, onContinue, onComplete }: {
+export function ExerciseReview({ homeworkId, revision, checklist, schoolNote, helpRequest, onContinue, onComplete, onChecked }: {
   homeworkId: string;
   revision: number;
   checklist: ChecklistView;
@@ -214,16 +237,20 @@ export function ExerciseReview({ homeworkId, revision, checklist, schoolNote, he
   helpRequest?: { part: string; question: string };
   onContinue: () => void;
   onComplete: () => void;
+  onChecked: (parts: CheckedPart[], completed: boolean) => void;
 }) {
+  const fieldPrefix = useId() + "-answer-";
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const queryClient = useQueryClient();
   const selected = checklist.exercises.filter(exercise => exercise.status !== "correct" && selectedIds.includes(exercise.id));
+  const nextSelected = new Map(selected.map((exercise, index) => [exercise.id, selected[index + 1]]));
   const pendingParts = checklist.checking;
 
-  function settled(result?: MutationResult) {
+  async function settled(result?: MutationResult) {
     if (result?.completed) onComplete();
-    return queryClient.invalidateQueries({ queryKey: ["homework"] });
+    await queryClient.invalidateQueries({ queryKey: ["homework"] });
+    if (result?.parts) onChecked(result.parts, result.completed);
   }
 
   const version = { revision, version: checklist.version };
@@ -266,7 +293,7 @@ export function ExerciseReview({ homeworkId, revision, checklist, schoolNote, he
           <legend className="sr-only">Pasirink dalis, kurias nori patikrinti</legend>
           <ol className="divide-y divide-rule">
             {checklist.exercises.map(exercise => (
-              <ExerciseRow key={exercise.id} exercise={exercise} checking={pendingParts.includes(exercise.id)} atLimit={atLimit}
+              <ExerciseRow fieldPrefix={fieldPrefix} next={nextSelected.get(exercise.id)} key={exercise.id} exercise={exercise} checking={pendingParts.includes(exercise.id)} atLimit={atLimit}
                 selected={selected.some(item => item.id === exercise.id)} toggle={() => toggle(exercise.id)} draft={drafts[exercise.id] ?? {}}
                 change={draft => setDrafts(current => ({ ...current, [exercise.id]: { ...current[exercise.id], ...draft } }))} />
             ))}
@@ -274,7 +301,7 @@ export function ExerciseReview({ homeworkId, revision, checklist, schoolNote, he
           {atLimit && <p className="mb-2 text-xs text-ink-soft">Vienu metu galima patikrinti iki {MAX_TEXT_CHECKS} dalių.</p>}
           {selected.length > 0 && (
             <button type="submit" className="btn btn-primary w-full">
-              {selected.length === 1 ? "Patikrinti šią dalį" : `Patikrinti pasirinktas dalis (${selected.length})`}
+              {pending ? "Tikrinama…" : selected.length === 1 ? "Patikrinti šią dalį" : `Patikrinti pasirinktas dalis (${selected.length})`}
             </button>
           )}
         </fieldset>
