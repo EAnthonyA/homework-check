@@ -1022,6 +1022,52 @@ test("exercise removal requires a parent decision and survives replacement", asy
   assert.deepEqual(repo.getChecklist(submission)!.checklist.exercises.map(exercise => exercise.id), ["33-d"]);
 });
 
+test("a changed school assignment never inherits the previous checklist on replacement", async () => {
+  const { buildPhotoChecklist, editChecklist } = await import("../src/lib/homework-checklist");
+  const item = homework("changed-assignment-checklist");
+  const initial = editChecklist(buildPhotoChecklist("", null, null), ["33b"], [], true)!;
+  initial.exercises[0].status = "correct";
+  assert.equal(repo.commitSubmission({ userId: "kid", homeworkId: item.id, imagePaths: ["/old.jpg"] }, 0,
+    { checklist: initial, expectedChecklistVersion: null, homework: item }), true);
+  repo.reopenHomework(item.id, "parent");
+
+  const changed = repo.upsertHomeworkItem({
+    sourceId: item.source_id, subject: item.subject, description: "Nauja užduotis U45", dueDate: item.due_date,
+  }).item;
+  const submission = repo.getSubmission("kid", item.id)!;
+  assert.equal(repo.commitSubmission({
+    userId: "kid", homeworkId: item.id, imagePaths: ["/new.jpg"], expectedRevision: submission.revision, aiError: "offline",
+  }, changed.completion_version, {
+    checklist: null, expectedChecklistVersion: 0, homework: changed,
+  }), true);
+  const replacement = repo.getSubmission("kid", item.id)!;
+  assert.equal(repo.getChecklist(replacement), null);
+  assert.equal(repo.getHomeworkById(item.id)?.done_at, null);
+
+  const fresh = editChecklist(buildPhotoChecklist("", null, null), ["45a"], [], false)!;
+  assert.equal(repo.commitSubmission({
+    userId: "kid", homeworkId: item.id, imagePaths: ["/newer.jpg"], expectedRevision: replacement.revision,
+  }, changed.completion_version, {
+    checklist: fresh, expectedChecklistVersion: null, homework: changed,
+  }), true);
+  const stored = repo.getChecklist(repo.getSubmission("kid", item.id)!)!.checklist;
+  assert.deepEqual(stored.exercises.map(exercise => [exercise.id, exercise.status]), [["45-a", "needs_input"]]);
+  assert.equal(stored.scope, "unconfirmed");
+  assert.equal(repo.getHomeworkById(item.id)?.done_at, null);
+
+  const updatedAgain = repo.upsertHomeworkItem({
+    sourceId: item.source_id, subject: item.subject, description: "Nauja užduotis U50", dueDate: item.due_date,
+  }).item;
+  const current = repo.getSubmission("kid", item.id)!;
+  const newest = editChecklist(buildPhotoChecklist("", null, null), ["50a"], [], false)!;
+  assert.equal(repo.commitSubmission({
+    userId: "kid", homeworkId: item.id, imagePaths: ["/latest.jpg"], expectedRevision: current.revision,
+  }, updatedAgain.completion_version, {
+    checklist: newest, expectedChecklistVersion: stored.version, homework: updatedAgain,
+  }), true);
+  assert.deepEqual(repo.getChecklist(repo.getSubmission("kid", item.id)!)!.checklist.exercises.map(exercise => exercise.id), ["50-a"]);
+});
+
 test("text results cannot complete a changed checklist or a parent-reopened submission", async () => {
   const { buildPhotoChecklist, editChecklist } = await import("../src/lib/homework-checklist");
   const item = homework("text-retry-conflict");

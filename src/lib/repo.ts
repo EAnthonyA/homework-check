@@ -652,10 +652,11 @@ function recordSubmissionCheck(input: Parameters<typeof upsertSubmission>[0], re
 function replacementChecklist(
   input: Parameters<typeof upsertSubmission>[0],
   photoChecklist: HomeworkChecklist | null | undefined,
+  homework: HomeworkRow,
 ) {
   const previousSubmission = getSubmission(input.userId, input.homeworkId);
   const previous = previousSubmission && getChecklist(previousSubmission);
-  if (!previous) return photoChecklist;
+  if (!previous || previous.assignment !== assignmentText(homework)) return photoChecklist;
   return photoChecklist ? mergePhotoChecklist(previous.checklist, photoChecklist) : previous.checklist;
 }
 
@@ -678,7 +679,7 @@ export function commitSubmission(
       db.exec("ROLLBACK");
       return false;
     }
-    const photoResult = photoChecklist && replacementChecklist(input, photoChecklist.checklist);
+    const photoResult = photoChecklist && replacementChecklist(input, photoChecklist.checklist, item);
     upsertSubmission(input);
     const submission = getSubmission(input.userId, input.homeworkId)!;
     const { revision } = submission;
