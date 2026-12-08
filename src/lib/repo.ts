@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import type { StatementSync } from "node:sqlite";
 import { getDb } from "./db";
 import { MAX_PHOTOS } from "./upload-rules";
+import { checklistComplete, mergePhotoChecklist, type HomeworkChecklist, type TextCheckInput, type TextCheckResult } from "./homework-checklist";
 
 export type Role = "parent" | "kid";
 
@@ -358,14 +359,16 @@ export function homeworkQualityReport(since: string) {
   return { since, summary, reasons, reopenings, repeatedEvidenceRequests, focusedRetries, worksheetResubmissions };
 }
 
-export function listHomeworkHistory(): HomeworkHistoryRow[] {
+export function listHomeworkHistory(userId?: string): HomeworkHistoryRow[] {
   return stmt(`
     SELECT h.*, u.name AS done_by_name
     FROM homework_items h
     LEFT JOIN users u ON u.id = h.done_by
-    WHERE h.done_at IS NOT NULL
+    WHERE h.done_at IS NOT NULL AND (? IS NULL OR EXISTS (
+      SELECT 1 FROM submissions s WHERE s.homework_id = h.id AND s.user_id = ?
+    ))
     ORDER BY h.done_at DESC, h.due_date DESC
-  `).all() as unknown as HomeworkHistoryRow[];
+  `).all(userId ?? null, userId ?? null) as unknown as HomeworkHistoryRow[];
 }
 
 // ---------- Assessments ----------
@@ -626,6 +629,7 @@ export function saveLearningGuidance(input: {
 function submissionIsCurrent(input: Parameters<typeof upsertSubmission>[0]): boolean {
   const current = getSubmission(input.userId, input.homeworkId);
   if (input.expectedRevision !== undefined && (current?.revision ?? null) !== input.expectedRevision) return false;
+  if (input.aiUsedManualTask && current && getChecklist(current)) return false;
   if (!input.expectedSubmissionImagePaths) return true;
   const currentPaths = current?.image_paths ?? (current ? JSON.stringify([current.image_path]) : null);
   return Boolean(current && currentPaths === JSON.stringify(input.expectedSubmissionImagePaths));
@@ -645,11 +649,23 @@ function recordSubmissionCheck(input: Parameters<typeof upsertSubmission>[0], re
   recordHomeworkEvent(input.homeworkId, input.userId, "check", reason, revision, action);
 }
 
+function replacementChecklist(
+  input: Parameters<typeof upsertSubmission>[0],
+  photoChecklist: HomeworkChecklist | null | undefined,
+  homework: HomeworkRow,
+) {
+  const previousSubmission = getSubmission(input.userId, input.homeworkId);
+  const previous = previousSubmission && getChecklist(previousSubmission);
+  if (!previous || previous.assignment !== assignmentText(homework)) return photoChecklist;
+  return photoChecklist ? mergePhotoChecklist(previous.checklist, photoChecklist) : previous.checklist;
+}
+
 // Commit the evidence and its completion decision together, only if no parent
 // changed the status while evaluation was in flight (including done → undone).
 export function commitSubmission(
   input: Parameters<typeof upsertSubmission>[0],
   expectedVersion: number,
+  photoChecklist?: { checklist: HomeworkChecklist | null; expectedChecklistVersion: number | null; homework: HomeworkRow },
 ): boolean {
   const db = getDb();
   db.exec("BEGIN IMMEDIATE");
@@ -659,12 +675,15 @@ export function commitSubmission(
       db.exec("ROLLBACK");
       return false;
     }
-    if (!submissionIsCurrent(input)) {
+    if (!submissionIsCurrent(input) || (photoChecklist && !photoSelectionIsCurrent(input, item, photoChecklist))) {
       db.exec("ROLLBACK");
       return false;
     }
+    const photoResult = photoChecklist && replacementChecklist(input, photoChecklist.checklist, item);
     upsertSubmission(input);
-    const revision = getSubmission(input.userId, input.homeworkId)!.revision;
+    const submission = getSubmission(input.userId, input.homeworkId)!;
+    const { revision } = submission;
+    if (photoResult) saveChecklist(submission, item, photoResult);
     recordSubmissionCheck(input, revision);
     if (revision > 1 && !input.aiUsedManualTask) {
       recordHomeworkEvent(input.homeworkId, input.userId, "worksheet_resubmitted", null, revision);
@@ -672,7 +691,7 @@ export function commitSubmission(
     // A photographed solution is complete only when AI can confirm both that
     // the whole task is present and that it is correct. A partial or incorrect
     // solution remains active so the child can read the feedback and retry.
-    if (input.aiDone && input.aiCorrect === true && (!input.aiUsedManualTask || input.manualTaskVerified)) {
+    if (photoResult ? checklistComplete(photoResult) : shouldCompleteLegacySubmission(input)) {
       markHomeworkDone(input.homeworkId, input.userId, "ai");
     }
     db.exec("COMMIT");
@@ -681,6 +700,22 @@ export function commitSubmission(
     db.exec("ROLLBACK");
     throw error;
   }
+}
+
+function shouldCompleteLegacySubmission(input: Parameters<typeof upsertSubmission>[0]) {
+  return input.aiDone && input.aiCorrect === true && (!input.aiUsedManualTask || input.manualTaskVerified);
+}
+
+function photoSelectionIsCurrent(
+  input: Parameters<typeof upsertSubmission>[0],
+  homework: HomeworkRow,
+  selection: { homework: HomeworkRow; expectedChecklistVersion: number | null },
+) {
+  const previous = getSubmission(input.userId, input.homeworkId);
+  const current = previous && getChecklist(previous);
+
+  return assignmentText(homework) === assignmentText(selection.homework)
+    && (current?.checklist.version ?? null) === selection.expectedChecklistVersion;
 }
 
 export function getSubmission(userId: string, homeworkId: string): SubmissionWithUser | undefined {
@@ -752,6 +787,7 @@ export function claimExerciseRetry(id: RetryIdentity, deadline: number, answer: 
   return stmt(`INSERT INTO exercise_retries (submission_id, revision, exercise_key, attempt, deadline, answer)
     SELECT s.id, s.revision, ?, ?, ?, ? FROM submissions s JOIN homework_items h ON h.id = s.homework_id
     WHERE s.id = ? AND s.revision = ? AND h.done_at IS NULL AND h.completion_version = ?
+    AND NOT EXISTS (SELECT 1 FROM homework_checklists c WHERE c.submission_id = s.id AND c.revision = s.revision)
     ON CONFLICT DO NOTHING`).run(id.key, id.attempt, deadline, answer, id.submissionId, id.revision, version).changes === 1;
 }
 
@@ -763,7 +799,8 @@ export function finishExerciseRetry(id: RetryIdentity, version: number, outcome:
   db.exec("BEGIN IMMEDIATE");
   try {
     const current = stmt(`SELECT s.user_id, s.homework_id FROM submissions s JOIN homework_items h ON h.id = s.homework_id
-      WHERE s.id = ? AND s.revision = ? AND h.done_at IS NULL AND h.completion_version = ?`)
+      WHERE s.id = ? AND s.revision = ? AND h.done_at IS NULL AND h.completion_version = ?
+      AND NOT EXISTS (SELECT 1 FROM homework_checklists c WHERE c.submission_id = s.id AND c.revision = s.revision)`)
       .get(id.submissionId, id.revision, version);
     if (!current) {
       db.exec("ROLLBACK");
@@ -784,4 +821,168 @@ export function finishExerciseRetry(id: RetryIdentity, version: number, outcome:
     db.exec("ROLLBACK");
     throw error;
   }
+}
+
+type ChecklistSubmission = Pick<SubmissionWithUser, "id" | "revision">;
+
+export function assignmentText(homework: HomeworkRow) {
+  return JSON.stringify([homework.subject, homework.description, homework.details]);
+}
+
+export function getChecklist(submission: ChecklistSubmission) {
+  const row = stmt("SELECT assignment, checklist FROM homework_checklists WHERE submission_id = ? AND revision = ?")
+    .get(submission.id, submission.revision) as { assignment: string; checklist: string } | undefined;
+
+  return row ? { assignment: row.assignment, checklist: JSON.parse(row.checklist) as HomeworkChecklist } : null;
+}
+
+function saveChecklist(submission: ChecklistSubmission, homework: HomeworkRow, checklist: HomeworkChecklist) {
+  stmt(`INSERT INTO homework_checklists (submission_id, revision, assignment, checklist)
+    VALUES (?, ?, ?, ?) ON CONFLICT(submission_id, revision) DO UPDATE SET checklist = excluded.checklist`)
+    .run(submission.id, submission.revision, assignmentText(homework), JSON.stringify(checklist));
+}
+
+export interface ChecklistMutation {
+  submission: SubmissionWithUser;
+  homework: HomeworkRow;
+  checklist: HomeworkChecklist;
+}
+
+function currentChecklistMutation(state: ChecklistMutation) {
+  const { submission, homework, checklist } = state;
+  const item = getHomeworkById(homework.id);
+  if (!item || item.done_at || item.completion_version !== homework.completion_version) return false;
+  if (assignmentText(item) !== assignmentText(homework)) return false;
+  if (getSubmission(submission.user_id, homework.id)?.revision !== submission.revision) return false;
+
+  const stored = getChecklist(submission);
+  return stored ? stored.assignment === assignmentText(item) && stored.checklist.version === checklist.version
+    : checklist.version === 0;
+}
+
+function checklistTransaction<T>(work: () => T): T {
+  const db = getDb();
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const result = work();
+    db.exec("COMMIT");
+    return result;
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
+function updateChecklist(state: ChecklistMutation, next: HomeworkChecklist) {
+  const { submission, homework, checklist } = state;
+  saveChecklist(submission, homework, { ...next, version: checklist.version + 1 });
+
+  if (!checklistComplete(next)) return false;
+
+  stmt(`UPDATE submissions SET ai_done = 1, ai_correct = 1, ai_can_verify_correctness = 1,
+    ai_needs_clearer_photo = 0, ai_summary = 'Visos užduoties dalys patikrintos.',
+    ai_needs_work = '[]', ai_error = NULL WHERE id = ?`).run(submission.id);
+  markHomeworkDone(homework.id, submission.user_id, "ai");
+  return true;
+}
+
+export function commitChecklistEdit(state: ChecklistMutation, next: HomeworkChecklist) {
+  return checklistTransaction(() => currentChecklistMutation(state) ? { completed: updateChecklist(state, next) } : null);
+}
+
+export function decideChecklistRemoval(state: ChecklistMutation, exerciseId: string, approve: boolean) {
+  return checklistTransaction(() => {
+    if (!currentChecklistMutation(state)) return null;
+    const exercise = state.checklist.exercises.find(item => item.id === exerciseId);
+    if (!exercise?.removalRequested) return null;
+
+    const exercises = approve
+      ? state.checklist.exercises.filter(item => item.id !== exerciseId)
+      : state.checklist.exercises.map(item => item.id === exerciseId ? { ...item, removalRequested: false } : item);
+    return { completed: updateChecklist(state, { ...state.checklist, exercises }) };
+  });
+}
+
+interface TextCheckRow {
+  request: string;
+  outcome: string | null;
+  deadline: number;
+  checklist_version: number;
+  completion_version: number;
+}
+
+export function getTextCheck(submission: ChecklistSubmission, requestId: string): TextCheckRow | undefined {
+  return stmt("SELECT * FROM homework_text_checks WHERE submission_id = ? AND revision = ? AND request_id = ?")
+    .get(submission.id, submission.revision, requestId) as TextCheckRow | undefined;
+}
+
+export function currentTextCheck(submission: ChecklistSubmission, version: number) {
+  return stmt(`SELECT * FROM homework_text_checks WHERE submission_id = ? AND revision = ?
+    AND checklist_version = ? AND outcome IS NULL`).get(submission.id, submission.revision, version) as TextCheckRow | undefined;
+}
+
+export interface TypedAnswer extends TextCheckInput {
+  corrected: boolean;
+}
+
+export function claimTextCheck(state: ChecklistMutation, requestId: string, request: string, inputs: TypedAnswer[], deadline: number) {
+  return checklistTransaction(() => {
+    if (!currentChecklistMutation(state)) return null;
+
+    const { submission, homework, checklist } = state;
+    const pending = currentTextCheck(submission, checklist.version);
+    if (pending && pending.completion_version === homework.completion_version && pending.deadline > Date.now()) return null;
+
+    const byId = new Map(inputs.map(input => [input.id, input]));
+    const exercises = checklist.exercises.map(exercise => {
+      const input = byId.get(exercise.id);
+      if (!input) return exercise;
+
+      return {
+        ...exercise,
+        answer: input.answer,
+        questionCorrection: input.corrected ? input.question : exercise.questionCorrection,
+        status: "error" as const,
+        checkedBy: null,
+        hint: "",
+      };
+    });
+    const version = checklist.version + 1;
+    const next = { ...checklist, version, exercises };
+    saveChecklist(submission, homework, next);
+    stmt(`INSERT INTO homework_text_checks (
+      submission_id, revision, request_id, checklist_version, completion_version, deadline, request
+    ) VALUES (?, ?, ?, ?, ?, ?, ?)`).run(submission.id, submission.revision, requestId, version, homework.completion_version, deadline, request);
+
+    return { ...state, checklist: next };
+  });
+}
+
+export function finishTextCheck(
+  state: ChecklistMutation,
+  requestId: string,
+  ids: string[],
+  grading: { model: string; results: Map<string, TextCheckResult> } | null,
+) {
+  return checklistTransaction(() => {
+    if (!currentChecklistMutation(state)) return null;
+
+    const { submission, checklist } = state;
+    const claimed = getTextCheck(submission, requestId);
+    if (!claimed || claimed.outcome !== null || claimed.checklist_version !== checklist.version) return null;
+
+    const results = claimed.deadline > Date.now() ? grading?.results : undefined;
+    const exercises = checklist.exercises.map(exercise => {
+      if (!ids.includes(exercise.id)) return exercise;
+
+      const result = results?.get(exercise.id);
+      return result ? { ...exercise, ...result, checkedBy: "text" as const } : exercise;
+    });
+    const completed = updateChecklist(state, { ...checklist, exercises });
+    stmt(`UPDATE homework_text_checks SET outcome = ? WHERE submission_id = ? AND revision = ? AND request_id = ?`)
+      .run(JSON.stringify({ completed, model: grading?.model ?? null, results: [...(results ?? [])] }),
+        submission.id, submission.revision, requestId);
+
+    return { completed };
+  });
 }

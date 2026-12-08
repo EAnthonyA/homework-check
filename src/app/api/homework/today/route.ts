@@ -12,7 +12,8 @@ export async function GET() {
 
   const today = vilniusDateString();
   const items = listUnfinishedHomework().map((h) => {
-    const submissions = listSubmissionsForHomework(h.id);
+    const submissions = listSubmissionsForHomework(h.id)
+      .filter(submission => session.role === "parent" || submission.user_id === session.id);
     return {
       id: h.id,
       subject: h.subject,
@@ -21,7 +22,7 @@ export async function GET() {
       details: h.details,
       mineDone: false,
       helpRequests: listHomeworkHelpRequests(h.id).filter((r) => session.role === "parent" || r.userId === session.id),
-      submissions: submissions.map((submission) => submissionView(submission, session.role === "parent")),
+      submissions: submissions.map((submission) => submissionView(submission, session.role === "parent", h)),
     };
   });
 

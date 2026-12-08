@@ -47,6 +47,7 @@ export function ParentDashboard({ session }: { session: SessionProp }) {
 
   const { data, isLoading, error } = useQuery<TodayResponse>({
     queryKey: ["homework", "today"],
+    refetchInterval: 5000,
     queryFn: async () => {
       const res = await fetch("/api/homework/today");
       if (!res.ok) throw new Error("failed to load homework");
@@ -140,7 +141,7 @@ export function ParentDashboard({ session }: { session: SessionProp }) {
                 <div className="mt-4 flex flex-col gap-3 border-t border-dashed border-rule pt-4">
                   {item.submissions.map((s) => (
                     <div key={s.userId}>
-                      <SubmissionEvidence submission={s} />
+                      <SubmissionEvidence submission={s} homeworkId={item.id} />
                       {s.aiDone && s.aiCorrect === false && (
                         <p className="mt-2 text-sm text-pen-deep">AI rado klaidų — vaikas turi pataisyti ir pateikti iš naujo.</p>
                       )}

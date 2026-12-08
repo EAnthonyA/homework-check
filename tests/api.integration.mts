@@ -181,20 +181,27 @@ test("authenticated upload, history and undo against the production server", { t
   if (process.env.HOMEWORK_PLAYWRIGHT_MODULE) {
     await t.test("mobile photo drafts, retry, parent evidence, and undo", async () => {
       const { chromium } = await import(process.env.HOMEWORK_PLAYWRIGHT_MODULE!);
-      const browser = await chromium.launch({ headless: true });
+      const browser = await chromium.launch({ headless: true, executablePath: process.env.HOMEWORK_CHROME_PATH });
       try {
-        const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+        const context = await browser.newContext({ viewport: { width: 393, height: 873 }, isMobile: true, hasTouch: true });
         await context.addCookies([{ name: "auth-token", value: kid.slice("auth-token=".length), url: base }]);
         const page = await context.newPage();
         const browserErrors: string[] = [];
         page.on("pageerror", (error: Error) => browserErrors.push(error.message));
         await page.goto(`${base}/kid`);
         await page.getByText("Vėluojantys darbai", { exact: true }).waitFor();
+        await page.getByRole("button", { name: /Pateikti iš naujo/ }).click();
+        const gallery = page.getByRole("button", { name: "Iš galerijos" });
+        assert.equal(await gallery.isDisabled(), true);
+        const retained = page.getByRole("button", { name: /Pašalinti išsaugotą \d nuotrauką/ });
+        for (let remaining = await retained.count(); remaining > 0; remaining--) {
+          await retained.first().click();
+        }
         const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2WQAAAABJRU5ErkJggg==", "base64");
         const file = (name: string) => ({ name, mimeType: "image/png", buffer: png });
-        await page.locator('input[capture="environment"]').setInputFiles(file("page1.png"));
+        await page.locator('input[capture="environment"]:has(+ input[multiple])').setInputFiles(file("page1.png"));
         await page.locator('input[multiple]').setInputFiles([file("page2.png"), file("page3.png")]);
-        assert.equal(await page.getByRole("button", { name: "Iš galerijos" }).isDisabled(), true);
+        assert.equal(await gallery.isEnabled(), true);
         await page.getByRole("button", { name: "Pašalinti 2 nuotrauką" }).click();
         await page.locator('input[multiple]').setInputFiles(file("replacement.png"));
         await page.setViewportSize({ width: 320, height: 740 });

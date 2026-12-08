@@ -72,6 +72,27 @@ CREATE TABLE IF NOT EXISTS exercise_retries (
   PRIMARY KEY (submission_id, revision, exercise_key, attempt)
 );
 
+CREATE TABLE IF NOT EXISTS homework_checklists (
+  submission_id TEXT NOT NULL REFERENCES submissions(id) ON DELETE CASCADE,
+  revision INTEGER NOT NULL,
+  assignment TEXT NOT NULL,
+  checklist TEXT NOT NULL,
+  PRIMARY KEY (submission_id, revision)
+);
+
+CREATE TABLE IF NOT EXISTS homework_text_checks (
+  submission_id TEXT NOT NULL,
+  revision INTEGER NOT NULL,
+  request_id TEXT NOT NULL,
+  checklist_version INTEGER NOT NULL,
+  completion_version INTEGER NOT NULL,
+  deadline INTEGER NOT NULL,
+  request TEXT NOT NULL,
+  outcome TEXT,
+  PRIMARY KEY (submission_id, revision, request_id),
+  FOREIGN KEY (submission_id, revision) REFERENCES homework_checklists(submission_id, revision) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS homework_events (
   id TEXT PRIMARY KEY,
   homework_id TEXT NOT NULL REFERENCES homework_items(id) ON DELETE CASCADE,

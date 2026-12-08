@@ -5,6 +5,5 @@ import { HistoryView } from "@/components/history-view";
 export default async function HistoryPage() {
   const session = await getSession();
   if (!session) redirect("/login");
-  if (session.role !== "parent") redirect("/kid");
   return <HistoryView session={session} />;
 }

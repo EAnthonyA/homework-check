@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { AiVerdict } from "./ai-verdict";
+import { SavedChecklist } from "./checklist-progress";
 import type { AssessmentEvidence, SubmissionView } from "./types";
 
 const visibilityLabel = {
@@ -24,7 +25,9 @@ const checkLabel = {
   unverifiable: "nepavyko patikrinti",
 } as const;
 
-export function SubmissionEvidence({ submission, photosOnly = false }: { submission: SubmissionView; photosOnly?: boolean }) {
+export function SubmissionEvidence({ submission, photosOnly = false, homeworkId }: {
+  submission: SubmissionView; photosOnly?: boolean; homeworkId?: string;
+}) {
   const [unpreviewablePhotos, setUnpreviewablePhotos] = useState(new Set<string>());
   const timestamp = new Intl.DateTimeFormat("lt-LT", {
     timeZone: "Europe/Vilnius", dateStyle: "short", timeStyle: "short",
@@ -54,14 +57,20 @@ export function SubmissionEvidence({ submission, photosOnly = false }: { submiss
         ))}
       </div>
       {!photosOnly && <>
-      <p className="mt-3 text-xs font-medium text-ink-soft">AI vertinimas</p>
-      <AiVerdict submission={submission} />
+      {submission.checklist ? (
+        <SavedChecklist checklist={submission.checklist} homeworkId={homeworkId} userId={submission.userId} revision={submission.revision} />
+      ) : (
+        <>
+          <p className="mt-3 text-xs font-medium text-ink-soft">AI vertinimas</p>
+          <AiVerdict submission={submission} />
+        </>
+      )}
       {submission.manualTaskText && (
         <p className="mt-3 border-l-2 border-honey/60 pl-3 text-sm leading-relaxed text-ink-soft">
           Ranka patikslinta užduoties sąlyga: <span className="text-ink">{submission.manualTaskText}</span>
         </p>
       )}
-      {submission.aiDone === null && !submission.aiError && (
+      {!submission.checklist && submission.aiDone === null && !submission.aiError && (
         <p className="font-hand mt-1 text-xl text-slate">Neįvertinta · nuotraukas gali peržiūrėti tėvai.</p>
       )}
       {submission.aiDebug && (
