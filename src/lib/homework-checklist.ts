@@ -18,6 +18,7 @@ export interface ChecklistExercise {
   question: string;
   questionConfirmed: boolean;
   questionCorrection: string | null;
+  proposedQuestion?: string;
   answer: string;
   hint: string;
   checkedBy: "photos" | "text" | null;
@@ -39,11 +40,13 @@ export interface TextCheckInput {
   id: string;
   question: string;
   answer: string;
+  originalQuestion?: string;
 }
 
 export interface TextCheckResult {
   status: TextVerdict;
   hint: string;
+  similarity?: number;
 }
 
 function cleanLabel(value: string) {

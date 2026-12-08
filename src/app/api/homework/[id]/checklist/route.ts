@@ -131,7 +131,9 @@ function typedAnswers(state: ChecklistMutation, exercises: RetryRequest["exercis
     if (!question) return null;
 
     answered.add(id);
-    inputs.push({ id, question, answer, corrected: Boolean(questionOverride) });
+    const original = exercise.question;
+    const corrected = question !== original;
+    inputs.push({ id, question, answer, corrected, ...(corrected && { originalQuestion: original }) });
   }
 
   return inputs;
@@ -164,7 +166,9 @@ async function runTextCheck(state: ChecklistMutation, input: RetryRequest, encod
 
   let grading: Awaited<ReturnType<typeof evaluateTypedExercises>> | null = null;
   try {
-    const data = answers.map(({ id, question, answer }) => ({ id, question, answer }));
+    const data = answers.map(({ id, question, answer, originalQuestion }) => ({
+      id, question, answer, ...(originalQuestion && { originalQuestion }),
+    }));
     grading = await evaluateTypedExercises(data, input.requestId, deadline - Date.now());
   } catch {
     // The attempt already contains the submitted text and can be retried.

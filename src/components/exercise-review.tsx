@@ -13,11 +13,11 @@ type Retry = { id: string; answer: string; questionOverride?: string };
 type MutationResult = { completed: boolean };
 
 function currentQuestion(exercise: ChecklistExercise, draft: Draft) {
-  return draft.question ?? exercise.questionCorrection ?? exercise.question;
+  return draft.question ?? exercise.proposedQuestion ?? exercise.questionCorrection ?? exercise.question;
 }
 
 function questionNeedsInput(exercise: ChecklistExercise) {
-  return !exercise.questionCorrection && !exercise.questionConfirmed;
+  return Boolean(exercise.proposedQuestion) || (!exercise.questionCorrection && !exercise.questionConfirmed);
 }
 
 function toRetry(exercise: ChecklistExercise, draft: Draft): Retry {
@@ -142,16 +142,21 @@ function ListEditor({ checklist, schoolNote, pending, edit }: {
           </button>
         </form>}
         {suggestions.length > 0 && (
-          <ul className="divide-y divide-rule">
-            {suggestions.map(exercise => (
-              <li key={exercise.id}>
-                <button type="button" disabled={pending || exercise.removalRequested} onClick={() => edit({ added: [], removed: [exercise.id], confirm: false })}
-                  className="flex min-h-11 w-full items-center gap-2 text-left text-xs font-semibold text-pen-deep">
-                  <X size={15} aria-hidden="true" /> {exercise.removalRequested ? `Laukiama tėvų sprendimo · ${exercise.name}` : `Paprašyti pašalinti ${exercise.name}`}
-                </button>
-              </li>
-            ))}
-          </ul>
+          <details>
+            <summary className="min-h-11 cursor-pointer py-3 text-sm font-semibold text-pen-deep">
+              Pastebėjai sąraše užduotį, kurios tau neuždavė? Spausk čia.
+            </summary>
+            <ul className="divide-y divide-rule">
+              {suggestions.map(exercise => (
+                <li key={exercise.id}>
+                  <button type="button" disabled={pending || exercise.removalRequested} onClick={() => edit({ added: [], removed: [exercise.id], confirm: false })}
+                    className="flex min-h-11 w-full items-center gap-2 text-left text-xs font-semibold text-pen-deep">
+                    <X size={15} aria-hidden="true" /> {exercise.removalRequested ? `Laukiama tėvų sprendimo · ${exercise.name}` : `Paprašyti pašalinti ${exercise.name}`}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </details>
         )}
         {checklist.scope === "unconfirmed" && <button type="button" disabled={pending || !checklist.exercises.length} className="btn btn-outline w-full"
           onClick={() => edit({ added: [], removed: [], confirm: true })}>Patvirtinti, kad sąrašas pilnas</button>}

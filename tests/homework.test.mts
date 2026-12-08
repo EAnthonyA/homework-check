@@ -1075,7 +1075,7 @@ test("text results cannot complete a changed checklist or a parent-reopened subm
   assert.equal(repo.commitSubmission({ userId: "kid", homeworkId: item.id, imagePaths: ["/saved.jpg"] }, 0,
     { checklist: original, expectedChecklistVersion: null, homework: item }), true);
   const submission = repo.getSubmission("kid", item.id)!;
-  const answers = [{ id: "33-b", answer: "12", question: "Kiek yra 8 + 4?", corrected: true }];
+  const answers = [{ id: "33-b", answer: "12", question: "Kiek yra 8 + 4?", corrected: false }];
   const grading = { model: "text", results: new Map([["33-b", { status: "correct" as const, hint: "" }]]) };
   const initial = { homework: item, submission, checklist: original };
   const claimed = repo.claimTextCheck(initial, "before-edit", "{}", answers, Date.now() + 60_000)!;
@@ -1115,4 +1115,48 @@ test("text results cannot complete a changed checklist or a parent-reopened subm
   const accepted = repo.claimTextCheck(next, "fresh", "{}", answers, Date.now() + 60_000)!;
   assert.equal(repo.finishTextCheck(accepted, "fresh", ["33-b"], grading)?.completed, true);
   assert.equal(repo.getHomeworkById(item.id)?.done_source, "ai");
+});
+
+test("question corrections require 80 percent similarity to the original reading", async () => {
+  const { buildPhotoChecklist, editChecklist } = await import("../src/lib/homework-checklist");
+  const item = homework("question-similarity");
+  const checklist = editChecklist(buildPhotoChecklist("", null, null), ["33b"], [], true)!;
+  checklist.exercises[0].question = "Kiek yra 8 + 4?";
+  checklist.exercises[0].questionConfirmed = true;
+  repo.commitSubmission({ userId: "kid", homeworkId: item.id, imagePaths: ["/saved.jpg"] }, 0,
+    { checklist, expectedChecklistVersion: null, homework: item });
+  const submission = repo.getSubmission("kid", item.id)!;
+  const answer = { id: "33-b", answer: "4", question: "Kiek yra 2 + 2?", corrected: true };
+  const makeGrading = (similarity?: number) => ({
+    model: "text", results: new Map([["33-b", { status: "correct" as const, hint: "", similarity }]]),
+  });
+  const state = () => ({ homework: item, submission, checklist: repo.getChecklist(submission)!.checklist });
+
+  for (const [index, similarity] of [79, undefined].entries()) {
+    const claimed = repo.claimTextCheck(state(), "rejected-" + index, "{}", [answer], Date.now() + 60_000)!;
+    assert.equal(repo.finishTextCheck(claimed, "rejected-" + index, ["33-b"], makeGrading(similarity))?.completed, false);
+    const exercise = state().checklist.exercises[0];
+    assert.equal(exercise.status, "needs_input");
+    assert.equal(exercise.questionCorrection, null);
+    assert.equal(exercise.proposedQuestion, answer.question);
+  }
+
+  const accepted = repo.claimTextCheck(state(), "accepted", "{}", [answer], Date.now() + 60_000)!;
+  assert.equal(repo.finishTextCheck(accepted, "accepted", ["33-b"], makeGrading(80))?.completed, true);
+  assert.equal(repo.getChecklist(submission)!.checklist.exercises[0].questionCorrection, answer.question);
+});
+
+test("a question without an original reading cannot be confirmed by a similarity score", async () => {
+  const { buildPhotoChecklist, editChecklist } = await import("../src/lib/homework-checklist");
+  const item = homework("missing-original-question");
+  const checklist = editChecklist(buildPhotoChecklist("", null, null), ["33b"], [], true)!;
+  repo.commitSubmission({ userId: "kid", homeworkId: item.id, imagePaths: ["/saved.jpg"] }, 0,
+    { checklist, expectedChecklistVersion: null, homework: item });
+  const submission = repo.getSubmission("kid", item.id)!;
+  const state = { homework: item, submission, checklist };
+  const answer = { id: "33-b", answer: "4", question: "Kiek yra 2 + 2?", corrected: true };
+  const claimed = repo.claimTextCheck(state, "missing", "{}", [answer], Date.now() + 60_000)!;
+  const result = { model: "text", results: new Map([["33-b", { status: "correct" as const, hint: "", similarity: 100 }]]) };
+  assert.equal(repo.finishTextCheck(claimed, "missing", ["33-b"], result)?.completed, false);
+  assert.match(repo.getChecklist(submission)!.checklist.exercises[0].hint, /nuotrauką/);
 });
