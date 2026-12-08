@@ -25,6 +25,8 @@ export interface ChecklistExercise {
   removalRequested?: boolean;
 }
 
+export type CheckedPart = Pick<ChecklistExercise, "id" | "name" | "status" | "hint">;
+
 export interface HomeworkChecklist {
   version: number;
   scope: "unconfirmed" | "photos" | "child";

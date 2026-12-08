@@ -73,6 +73,7 @@ async function listen(server: ReturnType<typeof createServer>): Promise<number> 
 const photoCalls: string[] = [];
 const textCalls: Array<Array<{ id: string; question: string; answer: string; originalQuestion?: string }>> = [];
 let omittedMissingAnswer = false;
+let waitForRetry: Promise<void> | undefined;
 const provider = createServer(async (req, res) => {
   try {
     const chunks: Buffer[] = [];
@@ -87,10 +88,12 @@ const provider = createServer(async (req, res) => {
       inputs.forEach(input => assert.deepEqual(Object.keys(input).sort(),
         input.originalQuestion ? ["answer", "id", "originalQuestion", "question"] : ["answer", "id", "question"]));
       textCalls.push(inputs);
+      await waitForRetry;
 
       // Omit an item once to exercise mixed batch results and recovery after refresh.
       payload = inputs.filter(input => input.question !== questions.missing || omittedMissingAnswer)
-        .map(input => ({ id: input.id, status: "correct", hint: "",
+        .map(input => ({ id: input.id, status: ["11", "8"].includes(input.answer) ? "incorrect" : "correct",
+          hint: ({ "11": "Dar kartą sudėk abu skaičius.", "8": "Patikrink dalybą daugybos veiksmu." } as Record<string, string>)[input.answer] ?? "",
           ...(input.originalQuestion && { similarity: input.question.includes("2 + 2") ? 20 : 95 }) }));
       if (inputs.some(input => input.question === questions.missing)) omittedMissingAnswer = true;
     } else {
@@ -217,12 +220,51 @@ try {
   await card.getByRole("button", { name: "Patvirtinti, kad sąrašas pilnas" }).click();
   await card.getByRole("button", { name: "Patvirtinti, kad sąrašas pilnas" }).waitFor({ state: "detached" });
 
-  const row = (name: string) => card.locator("li").filter({ has: page.getByText(name, { exact: true }) });
+  const row = (name: string) => card.locator("form li").filter({ has: page.getByText(name, { exact: true }) });
   await row(parts.misread).getByRole("checkbox").check();
   await row(parts.misread).getByRole("button", { name: /AI blogai perskaitė užduotį/ }).click();
+  await row(parts.misread).getByLabel("Patikrink ir, jei reikia, pataisyk sąlygą").fill(questions.misread);
+  await row(parts.misread).getByLabel("Tavo atsakymas").fill("11");
+  await row(parts.unclear).getByRole("checkbox").check();
+  await row(parts.unclear).getByLabel("Tavo atsakymas").fill("8");
+  const checkButton = card.getByRole("button", { name: "Patikrinti pasirinktas dalis (2)" });
+  await checkButton.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: path.join(screenshots, "retry-input.png") });
+  let releaseRetry!: () => void;
+  waitForRetry = new Promise<void>(resolve => { releaseRetry = resolve; });
+  await checkButton.click();
+  try {
+    await card.getByRole("button", { name: "Tikrinama…" }).waitFor();
+    await page.screenshot({ path: path.join(screenshots, "retry-checking.png") });
+  } finally {
+    releaseRetry();
+  }
+  const feedback = page.getByRole("dialog");
+  await feedback.getByText("Dar kartą sudėk abu skaičius.").waitFor();
+  await feedback.getByText("Patikrink dalybą daugybos veiksmu.").waitFor();
+  assert.equal(await feedback.getByRole("listitem").filter({ hasText: "Reikia pataisyti" }).count(), 2);
+  await feedback.getByRole("heading", { name: "Dar pataisyk!" }).waitFor();
+  assert.equal(await feedback.evaluate((el: HTMLElement) => el.matches(":modal")), true);
+  const bounds = await feedback.boundingBox();
+  assert.ok(bounds && Math.abs(bounds.y + bounds.height / 2 - mobile.viewport.height / 2) < 2);
+  await page.screenshot({ path: path.join(screenshots, "retry-incorrect.png") });
+
+  await feedback.getByRole("button", { name: "Taisyti atsakymą" }).click();
+  assert.equal(await row(parts.misread).getByLabel("Tavo atsakymas").evaluate((el: HTMLElement) => el === document.activeElement), true);
+  assert.equal(await row(parts.unclear).getByLabel("Tavo atsakymas").inputValue(), "8");
+  await page.screenshot({ path: path.join(screenshots, "retry-edit.png") });
+  await row(parts.misread).getByLabel("Tavo atsakymas").fill("12");
+  await row(parts.misread).getByRole("link", { name: "Toliau · " + parts.unclear }).click();
+  const secondHint = row(parts.unclear).getByText("Patikrink dalybą daugybos veiksmu.");
+  const hintBounds = await secondHint.boundingBox();
+  assert.ok(hintBounds && hintBounds.y >= 0 && hintBounds.y + hintBounds.height <= mobile.viewport.height);
+  assert.equal(await row(parts.misread).getByLabel("Tavo atsakymas").inputValue(), "12");
+  await page.screenshot({ path: path.join(screenshots, "retry-second-hint.png") });
+  await row(parts.unclear).getByRole("checkbox").uncheck();
   await row(parts.misread).getByLabel("Patikrink ir, jei reikia, pataisyk sąlygą").fill("Kiek yra 2 + 2?");
   await row(parts.misread).getByLabel("Tavo atsakymas").fill("4");
   await card.getByRole("button", { name: "Patikrinti šią dalį" }).click();
+  await feedback.getByRole("button", { name: "Peržiūrėti užduotį" }).click();
   await row(parts.misread).getByText(/Patikslinta sąlyga per daug skiriasi/).waitFor();
   await snapshot("05-atmesta-salyga");
   await row(parts.misread).getByLabel("Patikrink ir, jei reikia, pataisyk sąlygą").fill(questions.misread);
@@ -242,14 +284,17 @@ try {
   const batch = await response;
   assert.equal(batch.status(), 200);
   await card.getByText("3 iš 4 atlikta", { exact: true }).waitFor();
-  assert.equal(textCalls.length, 2);
+  assert.equal(textCalls.length, 3);
   assert.equal(textCalls[0][0].originalQuestion, questions.misreadByAi);
-  assert.deepEqual(textCalls[1].map(({ question, answer }) => [question, answer]), [
+  assert.deepEqual(textCalls[2].map(({ question, answer }) => [question, answer]), [
     [questions.misread, "12"], [questions.unclear, "9"], [questions.missing, "36"],
   ]);
+  await feedback.getByText(/Liko nepatikrinta/).waitFor();
+  await page.screenshot({ path: path.join(screenshots, "retry-mixed.png") });
   const repeated = await context.request.post(base + route, { data: batch.request().postDataJSON() });
   assert.equal(repeated.status(), 200);
-  assert.equal(textCalls.length, 2);
+  assert.deepEqual(await repeated.json(), await batch.json());
+  assert.equal(textCalls.length, 3);
 
   await page.reload();
   await row(parts.missing).getByRole("checkbox").check();
@@ -259,8 +304,12 @@ try {
   await card.getByRole("button", { name: "Patikrinti šią dalį" }).click();
   await card.waitFor({ state: "detached" });
   await page.getByText("Visos užduoties dalys patikrintos. Darbas išsaugotas istorijoje.").waitFor();
-  assert.equal(textCalls.length, 3);
+  assert.equal(textCalls.length, 4);
   assert.equal(db.prepare("SELECT done_source FROM homework_items WHERE id = 'mathematics'").get()?.done_source, "ai");
+  await feedback.getByRole("heading", { name: "Darbas atliktas!" }).waitFor();
+  await page.screenshot({ path: path.join(screenshots, "retry-complete.png") });
+  await page.keyboard.press("Escape");
+  await feedback.waitFor({ state: "detached" });
   await snapshot("08-atlikta");
 
   await page.getByRole("link", { name: "Atliktų darbų istorija" }).click();

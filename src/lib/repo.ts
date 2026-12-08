@@ -988,10 +988,13 @@ export function finishTextCheck(
         questionCorrection: exercise.proposedQuestion ?? exercise.questionCorrection, proposedQuestion: undefined };
     });
     const completed = updateChecklist(state, { ...checklist, exercises });
+    const parts = exercises.filter(exercise => ids.includes(exercise.id))
+      .map(({ id, name, status, hint }) => ({ id, name, status, hint }));
+
     stmt(`UPDATE homework_text_checks SET outcome = ? WHERE submission_id = ? AND revision = ? AND request_id = ?`)
-      .run(JSON.stringify({ completed, model: grading?.model ?? null, results: [...(results ?? [])] }),
+      .run(JSON.stringify({ completed, parts, model: grading?.model ?? null, results: [...(results ?? [])] }),
         submission.id, submission.revision, requestId);
 
-    return { completed };
+    return { completed, parts };
   });
 }
