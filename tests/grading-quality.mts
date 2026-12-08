@@ -30,7 +30,7 @@ const parts = {
 const questions = {
   first: "Kiek yra 7 × 6?",
   misread: "Kiek yra 8 + 4?",
-  misreadByAi: "Kiek yra 8 + 9?",
+  misreadByAi: "Kek yra 8 + 4?",
   unclear: "Kiek yra 54 ÷ 6?",
   missing: "Kiek yra 6 × 6?",
 };
@@ -40,6 +40,7 @@ function photoEvaluation(verifier: boolean) {
     { part: parts.first, questionRead: questions.first, answerRead: "42", verdict: "correct" },
     { part: parts.misread, questionRead: questions.misreadByAi, answerRead: "12", verdict: "incorrect" },
     { part: parts.unclear, questionRead: questions.unclear, answerRead: "neįskaitoma", verdict: "unverifiable" },
+    { part: parts.missing, questionRead: questions.missing, answerRead: "neįskaitoma", verdict: "unverifiable" },
   ];
   if (!verifier) checks.push({ part: parts.extra, questionRead: "neįskaitoma", answerRead: "neįskaitoma", verdict: "unverifiable" });
 
@@ -70,7 +71,8 @@ async function listen(server: ReturnType<typeof createServer>): Promise<number> 
 }
 
 const photoCalls: string[] = [];
-const textCalls: Array<Array<{ id: string; question: string; answer: string }>> = [];
+const textCalls: Array<Array<{ id: string; question: string; answer: string; originalQuestion?: string }>> = [];
+let omittedMissingAnswer = false;
 const provider = createServer(async (req, res) => {
   try {
     const chunks: Buffer[] = [];
@@ -82,12 +84,15 @@ const provider = createServer(async (req, res) => {
       assert.equal(requestParts.length, 1);
       assert.deepEqual(Object.keys(requestParts[0]), ["text"]);
       const inputs = JSON.parse(requestParts[0].text) as (typeof textCalls)[number];
-      inputs.forEach(input => assert.deepEqual(Object.keys(input).sort(), ["answer", "id", "question"]));
+      inputs.forEach(input => assert.deepEqual(Object.keys(input).sort(),
+        input.originalQuestion ? ["answer", "id", "originalQuestion", "question"] : ["answer", "id", "question"]));
       textCalls.push(inputs);
 
       // Omit an item once to exercise mixed batch results and recovery after refresh.
-      payload = inputs.filter(input => textCalls.length > 1 || input.question !== questions.missing)
-        .map(input => ({ id: input.id, status: "correct", hint: "" }));
+      payload = inputs.filter(input => input.question !== questions.missing || omittedMissingAnswer)
+        .map(input => ({ id: input.id, status: "correct", hint: "",
+          ...(input.originalQuestion && { similarity: input.question.includes("2 + 2") ? 20 : 95 }) }));
+      if (inputs.some(input => input.question === questions.missing)) omittedMissingAnswer = true;
     } else {
       assert.equal(requestParts.filter((part: { inlineData?: unknown }) => part.inlineData).length, 2);
       const verifier = Boolean(req.url?.includes("quality-verifier"));
@@ -183,12 +188,12 @@ try {
   const submitted = page.waitForResponse((response: BrowserResponse) => response.url().endsWith("/api/upload"));
   await card.getByRole("button", { name: /Pateikti vertinimui/ }).click();
   assert.equal((await submitted).status(), 200);
-  await card.getByText("1 iš 4 atlikta", { exact: true }).waitFor();
+  await card.getByText("1 iš 5 atlikta", { exact: true }).waitFor();
   assert.deepEqual(photoCalls.sort(), ["primary", "verifier"]);
   await snapshot("02-dalinis-vertinimas");
 
   await parentPage.goto(base + "/dashboard");
-  await parentPage.getByText("1 iš 4 atlikta", { exact: true }).waitFor();
+  await parentPage.getByText("1 iš 5 atlikta", { exact: true }).waitFor();
   await snapshot("03-tevu-perziura", parentPage);
   const otherToday = await (await other.request.get(base + "/api/homework/today")).json();
   assert.deepEqual(otherToday.items[0].submissions, []);
@@ -196,6 +201,9 @@ try {
   assert.equal((await parent.request.post(base + route, { data: {} })).status(), 403);
 
   await card.getByText("Ar sąraše yra visos dalys?").click();
+  await snapshot("04-sarasas-skleidziamas");
+  await card.getByText("Pastebėjai sąraše užduotį, kurios tau neuždavė? Spausk čia.").click();
+  await snapshot("04-pasalinti-isskleista");
   await card.getByRole("button", { name: "Paprašyti pašalinti " + parts.extra }).click();
   await card.getByText("Laukiama tėvų sprendimo · " + parts.extra).waitFor();
   await snapshot("04-prasymas-pasalinti");
@@ -204,9 +212,6 @@ try {
   await parentItem.getByText("Vaikas prašo pašalinti šią dalį.").waitFor();
   await snapshot("04-tevu-sprendimas", parentPage);
   await parentItem.getByRole("button", { name: "Pašalinti" }).click();
-  await card.getByText("1 iš 3 atlikta", { exact: true }).waitFor();
-  await card.getByLabel("Trūkstama dalis").fill(parts.missing);
-  await card.getByRole("button", { name: "Pridėti dalį" }).click();
   await card.getByText("1 iš 4 atlikta", { exact: true }).waitFor();
   await snapshot("04-saraso-patikslinimas");
   await card.getByRole("button", { name: "Patvirtinti, kad sąrašas pilnas" }).click();
@@ -215,13 +220,17 @@ try {
   const row = (name: string) => card.locator("li").filter({ has: page.getByText(name, { exact: true }) });
   await row(parts.misread).getByRole("checkbox").check();
   await row(parts.misread).getByRole("button", { name: /AI blogai perskaitė užduotį/ }).click();
+  await row(parts.misread).getByLabel("Patikrink ir, jei reikia, pataisyk sąlygą").fill("Kiek yra 2 + 2?");
+  await row(parts.misread).getByLabel("Tavo atsakymas").fill("4");
+  await card.getByRole("button", { name: "Patikrinti šią dalį" }).click();
+  await row(parts.misread).getByText(/Patikslinta sąlyga per daug skiriasi/).waitFor();
+  await snapshot("05-atmesta-salyga");
   await row(parts.misread).getByLabel("Patikrink ir, jei reikia, pataisyk sąlygą").fill(questions.misread);
   await row(parts.misread).getByLabel("Tavo atsakymas").fill("12");
   await snapshot("05-salygos-pataisymas");
   await row(parts.unclear).getByRole("checkbox").check();
   await row(parts.unclear).getByLabel("Tavo atsakymas").fill("9");
   await row(parts.missing).getByRole("checkbox").check();
-  await row(parts.missing).getByLabel("Įrašyk visą užduoties sąlygą").fill(questions.missing);
   await row(parts.missing).getByLabel("Tavo atsakymas").fill("36");
   await snapshot("06-bendras-tikrinimas");
 
@@ -233,13 +242,14 @@ try {
   const batch = await response;
   assert.equal(batch.status(), 200);
   await card.getByText("3 iš 4 atlikta", { exact: true }).waitFor();
-  assert.equal(textCalls.length, 1);
-  assert.deepEqual(textCalls[0].map(({ question, answer }) => [question, answer]), [
+  assert.equal(textCalls.length, 2);
+  assert.equal(textCalls[0][0].originalQuestion, questions.misreadByAi);
+  assert.deepEqual(textCalls[1].map(({ question, answer }) => [question, answer]), [
     [questions.misread, "12"], [questions.unclear, "9"], [questions.missing, "36"],
   ]);
   const repeated = await context.request.post(base + route, { data: batch.request().postDataJSON() });
   assert.equal(repeated.status(), 200);
-  assert.equal(textCalls.length, 1);
+  assert.equal(textCalls.length, 2);
 
   await page.reload();
   await row(parts.missing).getByRole("checkbox").check();
@@ -249,7 +259,7 @@ try {
   await card.getByRole("button", { name: "Patikrinti šią dalį" }).click();
   await card.waitFor({ state: "detached" });
   await page.getByText("Visos užduoties dalys patikrintos. Darbas išsaugotas istorijoje.").waitFor();
-  assert.equal(textCalls.length, 2);
+  assert.equal(textCalls.length, 3);
   assert.equal(db.prepare("SELECT done_source FROM homework_items WHERE id = 'mathematics'").get()?.done_source, "ai");
   await snapshot("08-atlikta");
 

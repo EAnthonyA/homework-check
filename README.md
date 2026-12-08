@@ -89,9 +89,11 @@ Set the corresponding GitHub Actions repository secrets to override the thinking
 levels on the VPS. The deployment workflow copies them into the app's `.env`.
 
 Photo disagreements and provider failures leave the affected exercises open for
-typed retries. A child can enter the full question if the models could not read
-it. A typed retry sends only the selected questions and answers, including any
-child corrections, and works after uploaded photos expire.
+typed retries. A text model compares a corrected question with the original
+reading and accepts it when its similarity score is at least 80%. If the original
+question is missing, a clearer photo is needed. A typed retry sends the selected
+questions and answers and works after uploaded photos expire when the original
+question has been read.
 
 ### Homework source (endpoints & credentials)
 

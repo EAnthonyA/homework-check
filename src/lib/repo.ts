@@ -941,7 +941,7 @@ export function claimTextCheck(state: ChecklistMutation, requestId: string, requ
       return {
         ...exercise,
         answer: input.answer,
-        questionCorrection: input.corrected ? input.question : exercise.questionCorrection,
+        proposedQuestion: input.corrected ? input.question : undefined,
         status: "error" as const,
         checkedBy: null,
         hint: "",
@@ -976,7 +976,16 @@ export function finishTextCheck(
       if (!ids.includes(exercise.id)) return exercise;
 
       const result = results?.get(exercise.id);
-      return result ? { ...exercise, ...result, checkedBy: "text" as const } : exercise;
+      if (!result) return exercise;
+      if (exercise.proposedQuestion && (!exercise.question || result.similarity === undefined || result.similarity < 80)) {
+        return { ...exercise, status: "needs_input" as const, checkedBy: null,
+          hint: exercise.question
+            ? "Patikslinta sąlyga per daug skiriasi nuo perskaitytos. Patikrink sąlygą ir bandyk dar kartą."
+            : "AI neperskaitė pradinės sąlygos. Pateik aiškesnę užduoties nuotrauką." };
+      }
+
+      return { ...exercise, status: result.status, hint: result.hint, checkedBy: "text" as const,
+        questionCorrection: exercise.proposedQuestion ?? exercise.questionCorrection, proposedQuestion: undefined };
     });
     const completed = updateChecklist(state, { ...checklist, exercises });
     stmt(`UPDATE homework_text_checks SET outcome = ? WHERE submission_id = ? AND revision = ? AND request_id = ?`)
