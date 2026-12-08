@@ -23,13 +23,14 @@ A small family app that keeps track of homework:
 2. Kids select or photograph 1–7 pages (up to 10 MB each), preview them, and submit
    all pages for one evaluation. The latest submission replaces the previous one
    for that kid and homework. Files live on local disk behind authenticated URLs.
-3. When `GEMINI_API_KEY` is set, Gemini evaluates all pages together. Only
-   `done: true` together with `correct: true` completes the work. If it finds
-   mistakes, the child sees the feedback beside the active homework and can
-   correct and submit it again. Without AI, or if evaluation fails or cannot
-   verify correctness, the photos remain available for parent review and the
-   work stays unfinished.
-4. Parents see photos and verdicts in both active work and completion history.
+3. With `GEMINI_API_KEY` set, two models read all the pages and save a checklist
+   of exercises. A photographed exercise is correct when both agree on the
+   question, answer and verdict. The child can fill in missing exercises and
+   confirm an incomplete list. They can select unfinished exercises, correct a
+   question the AI misread, and submit typed answers checked by a single model.
+   The homework is complete when every exercise in its confirmed list is correct.
+4. Kids can review their own checklists in their current work and completion
+   history. Parents can also see photos and how each exercise was checked.
    Reopening work clears its completion and keeps its evidence. Overdue work
    reappears in both active views.
    Existing history whose completion source was not recorded uses a neutral label.
@@ -43,9 +44,8 @@ routes against a temporary database and upload directory, with AI disabled.
 For a local mobile grading journey, build first and run `pnpm test:quality`.
 Install Playwright locally or set `HOMEWORK_PLAYWRIGHT_MODULE` to its absolute
 module path. Set `HOMEWORK_CHROME_PATH` if Playwright has no browser installed.
-The default run replays grader responses. Set `HOMEWORK_LIVE_GRADING=1` and
-`GEMINI_API_KEY` to run the synthetic worksheets against Gemini. The command
-prints screenshot locations and fails when the child cannot complete a journey.
+The test replays grader responses for a synthetic worksheet, verifies that typed
+checks send only questions and answers, and prints the mobile screenshot paths.
 For a signed-in parent, `GET /api/homework/quality` returns a read-only
 30-day report of checks, recovery after an unsuccessful first check, parent
 completion, reopenings, and repeated evidence requests. Events begin when this
@@ -78,20 +78,20 @@ pnpm dev               # http://localhost:3000
 | `APP_URL` | Optional public origin override (defaults to the request origin). |
 | `SCRAPER_DEBUG` | `1` to dump authenticated homework and assessments HTML to `./data/debug`. |
 | `GEMINI_API_KEY` | Google AI Studio API key. When set, all photos in a submission are sent together to Gemini to judge whether the task is done and correct. Empty = save photos without AI evaluation. |
-| `GEMINI_VERIFIER_MODEL` | Independent model for alleged mistakes (default `gemini-3.1-pro-preview`). Must differ from the vision model. |
+| `GEMINI_VERIFIER_MODEL` | Independent second model for photo grading (default `gemini-3.1-pro-preview`). Must differ from the vision model. |
 | `GEMINI_IMAGE_RESOLUTION` | Image detail: `high` (default) or `medium`. |
 | `GEMINI_VISION_MODEL` | Vision model used for photo evaluation (default `gemini-3.8-flash`). Explicit older overrides must be updated. |
 | `GEMINI_VISION_THINKING_LEVEL` | Thinking level for the first check and focused recheck: `LOW`, `MEDIUM`, or `HIGH`. Defaults to `LOW` for Gemini 3.8 Flash. |
 | `GEMINI_VERIFIER_THINKING_LEVEL` | Thinking level for independent verification: `LOW`, `MEDIUM`, or `HIGH`. Defaults to `MEDIUM` for Gemini 3.1 Pro Preview. |
+| `GEMINI_TEXT_GRADING_MODEL` | Optional model for typed retries. Defaults to the vision model in text mode. |
 
 Set the corresponding GitHub Actions repository secrets to override the thinking
 levels on the VPS. The deployment workflow copies them into the app's `.env`.
 
-Negative assessments are independently checked against the original photos. Both
-models must agree on the exercise identifiers, question text, and student answers
-before the child is asked to correct work. Disagreements or verifier failures stay
-active for parent review; both available assessments are shown in the parent audit.
-The same policy applies when a child supplies a corrected task statement.
+Photo disagreements and provider failures leave the affected exercises open for
+typed retries. A child can enter the full question if the models could not read
+it. A typed retry sends only the selected questions and answers, including any
+child corrections, and works after uploaded photos expire.
 
 ### Homework source (endpoints & credentials)
 

@@ -1,6 +1,7 @@
 import { exerciseKey, questionReading, MAX_EXERCISES, parseInventory, reconcileExercises, sameInventory, type ExerciseResult } from "./exercise-progress";
-import { listExerciseRetries, type RetryRecord, type SubmissionWithUser } from "./repo";
+import { assignmentText, currentTextCheck, getChecklist, listExerciseRetries, type HomeworkRow, type RetryRecord, type SubmissionWithUser } from "./repo";
 import { sanitizeFreeText } from "./sanitize";
+import { buildPhotoChecklist, exerciseIdentity, type ChecklistView } from "./homework-checklist";
 
 function parseFeedbackParts(value: string | null): string[] {
   if (!value) return [];
@@ -40,6 +41,7 @@ function parseAssessmentEvidence(value: unknown) {
     handwritingLegibility: allowed(debug.handwritingLegibility, ["clear", "mixed", "unclear", "unknown"] as const, "unknown"),
     checks,
     assignedParts: parseInventory(debug.assignedParts, debug.checks),
+    schoolParts: parseInventory(debug.schoolParts, debug.checks),
     checksTruncated: debug.checksTruncated === true,
     notes,
     rawResponse: text(debug.rawResponse, 6_000),
@@ -141,12 +143,60 @@ function incorrectReadings(debug: ParsedDebug) {
     .map(({ part, questionRead, answerRead }) => ({ part, questionRead, answerRead }));
 }
 
-export function submissionView(s: SubmissionWithUser, includeDebug = false) {
-  const debug = parseDebug(s.ai_debug);
-  const needsWork = parseFeedbackParts(s.ai_needs_work);
+function legacyChecklist(homework: HomeworkRow, debug: ParsedDebug, results: ExerciseResult[], unverifiedManualTask: boolean) {
+  const first = debug?.focusedRecheck ?? debug;
+  const checklist = buildPhotoChecklist([homework.description, homework.details].join("\n"), first, debug?.verification ?? null);
+  const resolved = new Map(results.filter(result => result.retry === "resolved").map(result => [exerciseIdentity(result.part).id, result]));
 
   return {
-    ...exerciseProgress(s, debug, needsWork, includeDebug),
+    ...checklist,
+    exercises: checklist.exercises.map(exercise => {
+      const result = resolved.get(exercise.id);
+      if (unverifiedManualTask && exercise.status === "correct" && !result) {
+        return { ...exercise, status: "needs_input" as const, checkedBy: null };
+      }
+      if (result?.status !== "correct" && result?.status !== "incorrect") return exercise;
+      return { ...exercise, status: result.status, hint: result.hint, checkedBy: "photos" as const };
+    }),
+  };
+}
+
+function checkingExerciseIds(submission: SubmissionWithUser, homework: HomeworkRow | undefined, version: number) {
+  if (!homework || homework.done_at) return [];
+
+  const pending = currentTextCheck(submission, version);
+  if (!pending || pending.deadline <= Date.now() || pending.completion_version !== homework.completion_version) return [];
+
+  const request = JSON.parse(pending.request) as { exercises: Array<{ id: string }> };
+  return request.exercises.map(exercise => exercise.id);
+}
+
+function checklistView(
+  submission: SubmissionWithUser,
+  homework: HomeworkRow | undefined,
+  debug: ParsedDebug,
+  exercises: ExerciseResult[],
+): ChecklistView | null {
+  const stored = getChecklist(submission);
+  if (!stored) {
+    if (!homework || homework.done_at || (!debug && !submission.ai_error)) return null;
+    const unverifiedManualTask = submission.ai_used_manual_task === 1 && !debug?.manualTaskVerified;
+    return { ...legacyChecklist(homework, debug, exercises, unverifiedManualTask), checking: [], assignmentChanged: false };
+  }
+
+  const checklist = stored.checklist;
+  const checking = checkingExerciseIds(submission, homework, checklist.version);
+  return { ...checklist, checking, assignmentChanged: Boolean(homework && !homework.done_at && stored.assignment !== assignmentText(homework)) };
+}
+
+export function submissionView(s: SubmissionWithUser, includeDebug = false, homework?: HomeworkRow) {
+  const debug = parseDebug(s.ai_debug);
+  const needsWork = parseFeedbackParts(s.ai_needs_work);
+  const progress = exerciseProgress(s, debug, needsWork, includeDebug);
+
+  return {
+    ...progress,
+    checklist: checklistView(s, homework, debug, progress.exercises),
     userId: s.user_id,
     userName: sanitizeFreeText(s.user_name, 200),
     imagePath: s.image_path,

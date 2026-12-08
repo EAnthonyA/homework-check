@@ -3,7 +3,7 @@ import path from "node:path";
 import { NextResponse } from "next/server";
 import { getSession } from "@/lib/auth";
 import { evaluateHomeworkSubmission, isAiConfigured } from "@/lib/ai";
-import { getHomeworkById, getSubmission, commitSubmission } from "@/lib/repo";
+import { getHomeworkById, getSubmission, commitSubmission, getChecklist, type HomeworkRow, type SubmissionWithUser } from "@/lib/repo";
 import { sanitizeFreeText } from "@/lib/sanitize";
 import { uploadDir } from "@/lib/uploads";
 
@@ -32,6 +32,14 @@ async function loadSubmissionImages(imagePaths: string[]) {
   }));
 }
 
+function correctionUnavailable(homework: HomeworkRow, submission: SubmissionWithUser) {
+  if (homework.done_at) return "Darbas jau pažymėtas kaip atliktas.";
+  if (getChecklist(submission)) return "Patikslink sąlygą prie pasirinktos užduoties dalies.";
+  if (submission.ai_correct !== 0 || !submission.ai_needs_work) {
+    return "Sąlygą galima patikslinti tik po AI pažymėtos klaidos.";
+  }
+}
+
 export async function POST(request: Request, ctx: RouteContext<"/api/homework/[id]/task-correction">) {
   const session = await getSession();
   if (!session) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
@@ -42,10 +50,8 @@ export async function POST(request: Request, ctx: RouteContext<"/api/homework/[i
   const homework = getHomeworkById(homeworkId);
   const submission = getSubmission(session.id, homeworkId);
   if (!homework || !submission) return NextResponse.json({ error: "Darbo pateikimas nerastas." }, { status: 404 });
-  if (homework.done_at) return NextResponse.json({ error: "Darbas jau pažymėtas kaip atliktas." }, { status: 409 });
-  if (submission.ai_correct !== 0 || !submission.ai_needs_work) {
-    return NextResponse.json({ error: "Sąlygą galima patikslinti tik po AI pažymėtos klaidos." }, { status: 409 });
-  }
+  const unavailable = correctionUnavailable(homework, submission);
+  if (unavailable) return NextResponse.json({ error: unavailable }, { status: 409 });
 
   const body = await request.json().catch(() => ({}));
   const taskText = sanitizeFreeText(typeof body.taskText === "string" ? body.taskText : "", 2_000);

@@ -2,6 +2,8 @@
 
 import { useState, type CSSProperties } from "react";
 import { useQuery } from "@tanstack/react-query";
+import Link from "next/link";
+import { History } from "lucide-react";
 import { formatDateHuman, vilniusDateString } from "@/lib/timezone";
 import { Header } from "./header";
 import { SubmissionEvidence } from "./submission-evidence";
@@ -22,7 +24,8 @@ export function KidView({ session }: { session: SessionProp }) {
   const { data, isLoading, error } = useQuery<TodayResponse>({
     queryKey: ["homework", "today"],
     refetchInterval: query => query.state.data?.items.some(item => item.submissions.some(submission =>
-      submission.exercises.some(exercise => exercise.retry === "pending"))) ? 1500 : false,
+      submission.checklist?.checking.length)) ? 1500 : query.state.data?.items.some(item => item.submissions.some(submission =>
+        submission.checklist?.exercises.some(exercise => exercise.removalRequested))) ? 5000 : false,
     queryFn: async () => {
       const res = await fetch("/api/homework/today");
       if (!res.ok) throw new Error("failed to load homework");
@@ -35,7 +38,13 @@ export function KidView({ session }: { session: SessionProp }) {
       <Header session={session} />
       <section className="px-5 pt-8">
         <p className="font-hand text-[1.35rem] leading-none text-pen-deep">{formatDateHuman(vilniusDateString())}</p>
-        <h1 id="kid-homework-title" tabIndex={-1} className="font-display mt-2 text-[2rem] font-black leading-[1.05] tracking-tight text-ink">Mano namų darbai</h1>
+        <div className="mt-2 flex items-start justify-between gap-3">
+          <h1 id="kid-homework-title" tabIndex={-1} className="font-display text-[2rem] font-black leading-[1.05] tracking-tight text-ink">Mano namų darbai</h1>
+          <Link href="/history" aria-label="Atliktų darbų istorija"
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-rule bg-sheet text-ink">
+            <History className="h-5 w-5" aria-hidden="true" />
+          </Link>
+        </div>
         <p className="mt-2.5 max-w-[38ch] text-[0.9375rem] leading-relaxed text-ink-soft">
           Atlik užduotis ir pateik savo sprendimų nuotraukas. Jei prireiks, gali paprašyti pagalbos.
         </p>
@@ -107,7 +116,7 @@ function FeedbackHelp({ homeworkId, submission }: { homeworkId: string; submissi
   if (submission.exercises.some(item => item.attempt > 0)) return null;
   if (submission.exercises.length && !submission.exercises.some(item => item.status === "incorrect")) return null;
   return <>
-    <TaskTextCorrection homeworkId={homeworkId} submission={submission} />
+    {!submission.checklist && <TaskTextCorrection homeworkId={homeworkId} submission={submission} />}
     <LearningFollowup homeworkId={homeworkId} submission={submission} />
   </>;
 }
@@ -116,7 +125,7 @@ function KidHomework({ item, index, today, mine, onResult }: {
   item: HomeworkItemView; index: number; today: string; mine?: SubmissionView; onResult: (message: string) => void;
 }) {
   const [closedRevision, setClosedRevision] = useState<number | null>(null);
-  const guided = mine && mine.exercises.length > 0 && mine.aiCorrect !== true;
+  const checklist = mine?.checklist;
   const actions = <HomeworkActions homeworkId={item.id} description={item.description} replacing={Boolean(mine)}
     imagePaths={mine?.imagePaths ?? []} submissionKey={String(mine?.revision ?? "new")} onResult={onResult} />;
 
@@ -134,16 +143,17 @@ function KidHomework({ item, index, today, mine, onResult }: {
       style={{ "--i": Math.min(index, 4) } as CSSProperties}>
       <div className="flex flex-wrap items-start justify-between gap-2">
         <h3 className="font-display text-[1.35rem] font-bold leading-snug text-ink">{item.subject}</h3>
-        <span className="font-hand text-xl text-honey-deep">{guided ? "Pateikta ✓" : "Neatlikta ✎"}</span>
+        <span className="font-hand text-xl text-honey-deep">{mine ? "Pateikta ✓" : "Neatlikta ✎"}</span>
       </div>
       <p className="mt-1 whitespace-pre-wrap text-[0.9375rem] leading-relaxed text-ink-soft">{item.description}</p>
       <p className={`font-hand mt-2.5 text-xl leading-tight ${item.dueDate < today ? "text-pen-deep" : "text-ink-soft"}`}>
         Atlikti iki {formatDateHuman(item.dueDate)}
       </p>
-      {guided ? <div className="mt-4 border-t border-dashed border-rule pt-3">
+      {mine && checklist ? <div className="mt-4 border-t border-dashed border-rule pt-3">
         {closedRevision === mine.revision
           ? <button className="btn btn-outline" onClick={() => setClosedRevision(null)}>Peržiūrėti patikrintas dalis</button>
-          : <ExerciseReview key={mine.revision} homeworkId={item.id} submission={mine}
+          : <ExerciseReview key={mine.revision} homeworkId={item.id} revision={mine.revision} checklist={checklist}
+              schoolNote={[item.description, item.details].filter(Boolean).join(" ")}
               helpRequest={item.helpRequests.find(request => request.userId === mine.userId)} onContinue={moveOn}
               onComplete={() => onResult("Visos užduoties dalys patikrintos. Darbas išsaugotas istorijoje.")} />}
         <details className="mt-4 text-sm text-ink-soft">

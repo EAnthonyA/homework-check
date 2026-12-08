@@ -2,71 +2,161 @@
 
 import { useState, type FormEvent } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Check, Camera } from "lucide-react";
-import { asksForThreeIntegers, nextExercise, printedChoices, progressLabel, type ExerciseResult } from "@/lib/exercise-progress";
-import type { SubmissionView } from "./types";
+import { Pencil, Plus, X } from "lucide-react";
+import { MAX_EXERCISE_ANSWER, MAX_EXERCISE_QUESTION, MAX_TEXT_CHECKS, type ChecklistExercise, type ChecklistView } from "@/lib/homework-checklist";
+import { printedChoices } from "@/lib/exercise-progress";
+import { ChecklistProgress, ExerciseStatus } from "./checklist-progress";
 
-function PrintedChoices({ item, select, disabled }: { item: ExerciseResult; select: (value: string) => void; disabled: boolean }) {
-  if (item.action !== "clarify") return null;
-  const choices = printedChoices(item.question);
-  if (!choices.length) return null;
-  return <div className="flex flex-wrap gap-2">
-    {choices.map(choice => <button key={choice} type="button" className="btn btn-outline"
-      disabled={disabled} onClick={() => select(choice)}>{choice}</button>)}
-  </div>;
+type Changes = { added: string[]; removed: string[]; confirm: boolean };
+type Draft = { answer?: string; question?: string; editing?: boolean };
+type Retry = { id: string; answer: string; questionOverride?: string };
+type MutationResult = { completed: boolean };
+
+function currentQuestion(exercise: ChecklistExercise, draft: Draft) {
+  return draft.question ?? exercise.questionCorrection ?? exercise.question;
 }
 
-function PhotoLabel({ item, photo }: { item: ExerciseResult; photo: File | null }) {
-  if (photo) return photo.name;
-  return item.action === "photo" ? "Įkelk šios dalies sąlygos nuotrauką iš arčiau" : "Arba pridėk šios dalies nuotrauką";
+function questionNeedsInput(exercise: ChecklistExercise) {
+  return !exercise.questionCorrection && !exercise.questionConfirmed;
 }
 
-function answerLabel(item: ExerciseResult) {
-  if (item.action === "revise") return "Pataisytas atsakymas";
-  if (asksForThreeIntegers(item.question)) {
-    return "Įrašyk tris galutinius skaičius iš savo sąsiuvinio. Perbrauktus praleisk.";
-  }
+function toRetry(exercise: ChecklistExercise, draft: Draft): Retry {
+  const question = currentQuestion(exercise, draft).trim();
+  const override = draft.editing || questionNeedsInput(exercise);
 
-  return "Ką parašei?";
+  return { id: exercise.id, answer: (draft.answer ?? exercise.answer).trim(), ...(override && { questionOverride: question }) };
 }
 
-function RetryForm({ item, submit, pending }: {
-  item: ExerciseResult; submit: (form: FormData) => void; pending: boolean;
+async function changeChecklist(homeworkId: string, method: "PATCH" | "POST", body: object) {
+  const response = await fetch(`/api/homework/${homeworkId}/checklist`, {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(result.error ?? "Nepavyko išsaugoti. Bandyk dar kartą.");
+
+  return result as MutationResult;
+}
+
+function ExerciseFields({ exercise, draft, change }: {
+  exercise: ChecklistExercise;
+  draft: Draft;
+  change: (draft: Draft) => void;
 }) {
-  const [answer, setAnswer] = useState("");
-  const [photo, setPhoto] = useState<File | null>(null);
-  const acceptsText = item.action === "revise" || item.action === "clarify";
+  const question = currentQuestion(exercise, draft);
+  const editing = draft.editing || questionNeedsInput(exercise);
+  const choices = questionNeedsInput(exercise) ? [] : printedChoices(question);
 
-  function onSubmit(event: FormEvent) {
-    event.preventDefault();
-    const form = new FormData();
-    if (photo) form.set("photo", photo);
-    else if (answer.trim()) form.set("answer", answer.trim());
-    submit(form);
-  }
   return (
-    <form onSubmit={onSubmit} className="mt-3 space-y-3">
-      {item.action === "recheck" && <p className="text-sm text-ink-soft">Patikrinsime šią dalį pagal jau pateiktas nuotraukas.</p>}
-      {item.hint && <p className="text-sm leading-relaxed text-ink">{item.hint}</p>}
-      {item.question && <p className="break-words border-l-2 border-rule pl-3 text-sm text-ink-soft">{item.question}</p>}
-      {acceptsText && !photo && <label className="block text-sm font-semibold text-ink">
-        {answerLabel(item)}
-        <input value={answer} maxLength={500} onChange={event => setAnswer(event.target.value)} disabled={pending}
-          className="mt-1.5 block min-h-11 w-full rounded-lg border border-rule bg-sheet px-3 text-base font-normal" />
-      </label>}
-      {!photo && <PrintedChoices item={item} select={setAnswer} disabled={pending} />}
-      {item.action !== "recheck" && <label className="relative flex min-h-11 cursor-pointer items-center gap-2 text-sm text-ink-soft focus-within:ring-2">
-        <Camera size={17} aria-hidden="true" />
-        <PhotoLabel item={item} photo={photo} />
-        <input type="file" accept="image/*" disabled={pending} className="absolute inset-0 w-full cursor-pointer opacity-0"
-          onChange={event => setPhoto(event.target.files?.[0] ?? null)} />
-      </label>}
-      {photo && <button className="text-sm text-pen-deep underline" type="button" disabled={pending}
-        onClick={() => setPhoto(null)}>Pašalinti nuotrauką</button>}
-      <button type="submit" className="btn btn-primary w-full" disabled={pending || (item.action !== "recheck" && !photo && !answer.trim())}>
-        {pending ? "Tikrinama…" : "Patikrinti šią dalį"}
-      </button>
-    </form>
+    <div className="space-y-2 pb-3">
+      {editing ? (
+        <label className="block text-sm font-semibold text-ink">
+          {exercise.question || exercise.questionCorrection
+            ? "Patikrink ir, jei reikia, pataisyk sąlygą"
+            : "Įrašyk visą užduoties sąlygą"}
+          <textarea className="rounded-lg border border-rule bg-sheet px-3 py-2 mt-1.5 min-h-24 w-full text-base font-normal" value={question} required
+            maxLength={MAX_EXERCISE_QUESTION} onChange={event => change({ question: event.target.value })} />
+        </label>
+      ) : (
+        <>
+          <p className="break-words text-sm leading-relaxed text-ink">{question}</p>
+          <button type="button" className="inline-flex min-h-11 items-center gap-2 text-left text-xs font-semibold text-pen-deep underline underline-offset-2"
+            onClick={() => change({ editing: true })}>
+            <Pencil size={15} aria-hidden="true" />
+            AI blogai perskaitė užduotį? Spausk čia pataisyti.
+          </button>
+        </>
+      )}
+      {exercise.hint && <p className="text-sm leading-relaxed text-ink-soft">{exercise.hint}</p>}
+      <label className="block text-sm font-semibold text-ink">
+        Tavo atsakymas
+        <textarea className="rounded-lg border border-rule bg-sheet px-3 py-2 mt-1.5 min-h-16 w-full text-base font-normal" value={draft.answer ?? exercise.answer}
+          required maxLength={MAX_EXERCISE_ANSWER} onChange={event => change({ answer: event.target.value })} />
+      </label>
+      {choices.length > 0 && (
+        <div className="flex flex-wrap gap-2">
+          {choices.map(choice => <button key={choice} type="button" className="btn btn-outline"
+            onClick={() => change({ answer: choice })}>{choice}</button>)}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ExerciseRow({ exercise, selected, checking, atLimit, toggle, draft, change }: {
+  exercise: ChecklistExercise;
+  selected: boolean;
+  checking: boolean;
+  atLimit: boolean;
+  toggle: () => void;
+  draft: Draft;
+  change: (draft: Draft) => void;
+}) {
+  const done = exercise.status === "correct";
+
+  return (
+    <li className="min-w-0">
+      <label className={`flex min-h-14 items-center gap-2.5 py-2 ${done ? "" : "cursor-pointer"}`}>
+        {done ? <span className="w-5 shrink-0" /> : (
+          <input type="checkbox" className="h-5 w-5 shrink-0 accent-pen-deep" checked={selected}
+            onChange={toggle} disabled={checking || (atLimit && !selected)} />
+        )}
+        <span className="min-w-0">
+          <span className="block break-words text-sm font-semibold text-ink">{exercise.name}</span>
+          <ExerciseStatus exercise={exercise} checking={checking} />
+        </span>
+      </label>
+      {selected && !done && <ExerciseFields exercise={exercise} draft={draft} change={change} />}
+    </li>
+  );
+}
+
+function ListEditor({ checklist, schoolNote, pending, edit }: {
+  checklist: ChecklistView;
+  schoolNote: string;
+  pending: boolean;
+  edit: (changes: Changes, onSaved?: () => void) => void;
+}) {
+  const [name, setName] = useState("");
+  const suggestions = checklist.exercises;
+
+  function add(event: FormEvent) {
+    event.preventDefault();
+    edit({ added: [name.trim()], removed: [], confirm: false }, () => setName(""));
+  }
+
+  return (
+    <details className="rounded-lg bg-paper px-3 py-1 text-sm text-ink" open={checklist.exercises.length === 0 || undefined}>
+      <summary className="min-h-11 cursor-pointer py-3 font-semibold">Ar sąraše yra visos dalys?</summary>
+      <div className="space-y-3 pb-3">
+        <p className="break-words text-ink-soft">{schoolNote}</p>
+        {checklist.scope === "unconfirmed" && <form className="flex items-end gap-2" onSubmit={add}>
+          <label className="min-w-0 flex-1 text-xs font-semibold">
+            Trūkstama dalis
+            <input className="rounded-lg border border-rule bg-sheet px-3 py-2 mt-1 block min-h-11 w-full text-base font-normal" value={name}
+              placeholder="Pvz., p. 21, 33b" required maxLength={99} onChange={event => setName(event.target.value)} />
+          </label>
+          <button type="submit" className="btn btn-outline px-3" disabled={pending || !name.trim()} aria-label="Pridėti dalį">
+            <Plus aria-hidden="true" size={18} />
+          </button>
+        </form>}
+        {suggestions.length > 0 && (
+          <ul className="divide-y divide-rule">
+            {suggestions.map(exercise => (
+              <li key={exercise.id}>
+                <button type="button" disabled={pending || exercise.removalRequested} onClick={() => edit({ added: [], removed: [exercise.id], confirm: false })}
+                  className="flex min-h-11 w-full items-center gap-2 text-left text-xs font-semibold text-pen-deep">
+                  <X size={15} aria-hidden="true" /> {exercise.removalRequested ? `Laukiama tėvų sprendimo · ${exercise.name}` : `Paprašyti pašalinti ${exercise.name}`}
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        {checklist.scope === "unconfirmed" && <button type="button" disabled={pending || !checklist.exercises.length} className="btn btn-outline w-full"
+          onClick={() => edit({ added: [], removed: [], confirm: true })}>Patvirtinti, kad sąrašas pilnas</button>}
+      </div>
+    </details>
   );
 }
 
@@ -111,49 +201,87 @@ function UnresolvedExercises({ homeworkId, parts, existingRequest, onContinue }:
   );
 }
 
-export function ExerciseReview({ homeworkId, submission, helpRequest, onContinue, onComplete }: {
-  homeworkId: string; submission: SubmissionView; helpRequest?: { part: string; question: string }; onContinue: () => void; onComplete: () => void;
+export function ExerciseReview({ homeworkId, revision, checklist, schoolNote, helpRequest, onContinue, onComplete }: {
+  homeworkId: string;
+  revision: number;
+  checklist: ChecklistView;
+  schoolNote: string;
+  helpRequest?: { part: string; question: string };
+  onContinue: () => void;
+  onComplete: () => void;
 }) {
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const queryClient = useQueryClient();
-  const next = nextExercise(submission.exercises);
-  const correct = submission.exercises.filter(item => item.status === "correct");
-  const unresolved = submission.exercises.filter(item => item.retry === "inconclusive").map(item => item.part);
-  const retry = useMutation({
-    mutationFn: async (form: FormData) => {
-      if (!next) return;
-      form.set("key", next.key);
-      form.set("revision", String(submission.revision));
-      form.set("attempt", String(next.attempt + 1));
-      const response = await fetch(`/api/homework/${homeworkId}/exercise-retry`, { method: "POST", body: form });
-      const body = await response.json();
-      if (!response.ok) throw new Error(body.error ?? "Patikrinti nepavyko.");
-      if (body.completed) onComplete();
-    },
-    onSettled: () => queryClient.invalidateQueries({ queryKey: ["homework"] }),
+  const selected = checklist.exercises.filter(exercise => exercise.status !== "correct" && selectedIds.includes(exercise.id));
+  const pendingParts = checklist.checking;
+
+  function settled(result?: MutationResult) {
+    if (result?.completed) onComplete();
+    return queryClient.invalidateQueries({ queryKey: ["homework"] });
+  }
+
+  const version = { revision, version: checklist.version };
+  const mutation = useMutation({
+    mutationFn: (command: { method: "PATCH" | "POST"; data: object }) =>
+      changeChecklist(homeworkId, command.method, { ...version, ...command.data }),
+    onSettled: result => settled(result),
   });
+  const pending = mutation.isPending || pendingParts.length > 0;
+  const atLimit = selected.length >= MAX_TEXT_CHECKS;
+
+  function toggle(id: string) {
+    setSelectedIds(current => current.includes(id)
+      ? current.filter(key => key !== id)
+      : [...current.filter(key => selected.some(exercise => exercise.id === key)), id]);
+  }
+
+  function retry(event: FormEvent) {
+    event.preventDefault();
+    const exercises = selected.map(exercise => toRetry(exercise, drafts[exercise.id] ?? {}));
+    if (!exercises.length || pending) return;
+
+    mutation.mutate({ method: "POST", data: { requestId: crypto.randomUUID(), exercises } });
+  }
+
+  function edit(changes: Changes, onSaved?: () => void) {
+    mutation.mutate({ method: "PATCH", data: changes }, { onSuccess: onSaved });
+  }
+
+  if (checklist.assignmentChanged) {
+    return <p role="status" className="text-sm text-ink">Mokytojo užduotis pasikeitė. Pateik nuotraukas iš naujo.</p>;
+  }
+
   return (
-    <section aria-label="Užduoties dalių vertinimas" className="mt-2">
-      <h4 className="font-hand text-3xl leading-tight text-ink">{progressLabel(submission.exercises)}</h4>
-      {correct.length > 0 && <p className="mt-2 flex items-baseline gap-2 text-sm text-leaf-deep">
-        <Check size={16} className="shrink-0 self-start" aria-hidden="true" />
-        <span><strong>Teisingai atlikai</strong> · {correct.map(item => item.part).join(", ")}</span>
-      </p>}
-      {next && (
-        <div className="mt-4 border-t border-dashed border-rule pt-3">
-          <p className="font-display text-lg font-bold text-ink">{next.part}</p>
-          {next.retry === "pending" ? <p role="status" className="mt-2 text-sm text-ink-soft">Tikrinama ši dalis…</p>
-            : <RetryForm key={next.key + "-" + next.attempt} item={next} pending={retry.isPending} submit={form => retry.mutate(form)} />}
-          {retry.isError && <p role="alert" className="mt-2 text-sm text-pen-deep">{retry.error.message}</p>}
-        </div>
-      )}
-      {unresolved.length > 0 && (
-        <UnresolvedExercises homeworkId={homeworkId} parts={unresolved} existingRequest={helpRequest} onContinue={onContinue} />
-      )}
-      {!next && !unresolved.length && (
-        <div className="mt-4">
-          <p role="status" className="text-sm text-ink">Patikrintos dalys išsaugotos. Gali tęsti.</p>
-          <button type="button" onClick={onContinue} className="btn btn-primary mt-3 w-full">Grįžti prie kitų darbų</button>
-        </div>
+    <section aria-label="Užduoties dalių vertinimas" className="mt-2 space-y-3">
+      <ChecklistProgress checklist={checklist} />
+      <ListEditor checklist={checklist} schoolNote={schoolNote} pending={pending} edit={edit} />
+      <form onSubmit={retry}>
+        <fieldset disabled={pending} className="min-w-0">
+          <legend className="sr-only">Pasirink dalis, kurias nori patikrinti</legend>
+          <ol className="divide-y divide-rule">
+            {checklist.exercises.map(exercise => (
+              <ExerciseRow key={exercise.id} exercise={exercise} checking={pendingParts.includes(exercise.id)} atLimit={atLimit}
+                selected={selected.some(item => item.id === exercise.id)} toggle={() => toggle(exercise.id)} draft={drafts[exercise.id] ?? {}}
+                change={draft => setDrafts(current => ({ ...current, [exercise.id]: { ...current[exercise.id], ...draft } }))} />
+            ))}
+          </ol>
+          {atLimit && <p className="mb-2 text-xs text-ink-soft">Vienu metu galima patikrinti iki {MAX_TEXT_CHECKS} dalių.</p>}
+          {selected.length > 0 && (
+            <button type="submit" className="btn btn-primary w-full">
+              {selected.length === 1 ? "Patikrinti šią dalį" : `Patikrinti pasirinktas dalis (${selected.length})`}
+            </button>
+          )}
+        </fieldset>
+      </form>
+      {pending && <p role="status" className="text-sm text-ink-soft">Išsaugoma ir tikrinama…</p>}
+      {mutation.error && <p role="alert" className="text-sm text-pen-deep">{mutation.error.message}</p>}
+      {checklist.exercises.some(exercise => exercise.status !== "correct") && (
+        <details className="text-sm text-ink-soft">
+          <summary className="min-h-11 cursor-pointer py-3">Reikia pagalbos?</summary>
+          <UnresolvedExercises homeworkId={homeworkId} parts={checklist.exercises.filter(exercise => exercise.status !== "correct").map(exercise => exercise.name)}
+            existingRequest={helpRequest} onContinue={onContinue} />
+        </details>
       )}
     </section>
   );

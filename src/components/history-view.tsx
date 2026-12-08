@@ -33,9 +33,9 @@ export function HistoryView({ session }: { session: SessionProp }) {
     },
   });
   const { data, isLoading, error } = useQuery<HistoryResponse>({
-    queryKey: ["homework", "history"],
+    queryKey: ["homework", "history", session.id],
     queryFn: async () => {
-      const res = await fetch("/api/homework/history");
+      const res = await fetch(session.role === "kid" ? "/api/homework/history?mine=1" : "/api/homework/history");
       if (!res.ok) throw new Error("failed to load history");
       return res.json();
     },
@@ -50,7 +50,7 @@ export function HistoryView({ session }: { session: SessionProp }) {
           Atliktų darbų istorija
         </h1>
         <p className="mt-2.5 max-w-[38ch] text-[0.9375rem] leading-relaxed text-ink-soft">
-          Atlikti darbai, vaikų nuotraukos ir AI vertinimai.
+          {session.role === "kid" ? "Tavo atlikti darbai ir patikrintos užduotys." : "Atlikti darbai, vaikų nuotraukos ir AI vertinimai."}
         </p>
         {notice && <p role="status" className="mt-4 text-sm text-ink">{notice}</p>}
         {reopen.error && <p role="alert" className="mt-3 text-sm text-pen-deep">{reopen.error.message}</p>}

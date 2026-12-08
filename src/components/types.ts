@@ -1,4 +1,5 @@
 import type { ExerciseResult } from "@/lib/exercise-progress";
+import type { ChecklistView } from "@/lib/homework-checklist";
 import type { Role } from "@/lib/repo";
 
 export interface SessionProp {
@@ -25,6 +26,7 @@ export interface AssessmentEvidence {
 }
 
 export interface SubmissionView {
+  checklist: ChecklistView | null;
   exercises: ExerciseResult[];
   knownScope: boolean;
   retryEvidence: Array<{ key: string; attempt: number; answer: string; photo: string | null; readings: AssessmentEvidence[] }>;

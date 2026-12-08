@@ -1,10 +1,11 @@
 import { NextResponse } from "next/server";
 import { randomUUID } from "node:crypto";
 import { getSession } from "@/lib/auth";
-import { getHomeworkById, getSubmission, commitSubmission } from "@/lib/repo";
+import { getHomeworkById, getSubmission, commitSubmission, getChecklist } from "@/lib/repo";
 import { saveUpload, discardUnsavedUploads, loadUpload } from "@/lib/uploads";
 import { MAX_PHOTOS, validatePhotos } from "@/lib/upload-rules";
-import { evaluateHomeworkSubmission, isAiConfigured, type HomeworkEvaluation } from "@/lib/ai";
+import { evaluateHomeworkChecklist, isAiConfigured, type HomeworkEvaluation } from "@/lib/ai";
+import { buildPhotoChecklist, type HomeworkChecklist } from "@/lib/homework-checklist";
 
 function previousImagePaths(submission: ReturnType<typeof getSubmission>): string[] {
   const paths: unknown = submission?.image_paths ? JSON.parse(submission.image_paths) : submission ? [submission.image_path] : [];
@@ -56,23 +57,26 @@ async function readSelection(request: Request, userId: string) {
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : "Netinkamos nuotraukos." }, { status: 400 });
   }
-  return { homeworkId, homework, submission, retained, files };
+  const expectedChecklistVersion = submission ? getChecklist(submission)?.checklist.version ?? null : null;
+  return { homeworkId, homework, submission, expectedChecklistVersion, retained, files };
 }
 
 async function evaluateSelection(
   homework: NonNullable<ReturnType<typeof getHomeworkById>>,
   images: Array<{ imageBytes: Uint8Array; mimeType: string }>,
   requestId: string,
-): Promise<{ ai: HomeworkEvaluation | null; aiError: string | null }> {
-  if (!isAiConfigured()) return { ai: null, aiError: null };
+): Promise<{ ai: HomeworkEvaluation | null; aiError: string | null; checklist: HomeworkChecklist | null }> {
+  if (!isAiConfigured()) return { ai: null, aiError: null, checklist: null };
+  const aiError = "Nepavyko patikrinti visų dalių iš nuotraukų. Gali įrašyti atsakymus prie užduoties.";
+
   try {
-    const ai = await evaluateHomeworkSubmission({
+    const result = await evaluateHomeworkChecklist({
       images, subject: homework.subject, description: homework.description, details: homework.details,
     }, requestId);
-    return { ai, aiError: null };
+    return { ai: result.evaluation, aiError: result.failed ? aiError : null, checklist: result.checklist };
   } catch (error) {
     console.error("[ai] homework evaluation failed:", error);
-    return { ai: null, aiError: "Nepavyko įvertinti nuotraukų. Jas gali peržiūrėti tėvai arba gali pateikti dar kartą." };
+    return { ai: null, aiError, checklist: buildPhotoChecklist([homework.description, homework.details].join("\n"), null, null) };
   }
 }
 
@@ -95,6 +99,7 @@ function saveEvaluation(
   imagePaths: string[],
   ai: HomeworkEvaluation | null,
   aiError: string | null,
+  checklist: HomeworkChecklist | null,
 ): boolean {
   const evaluation = ai ? {
     aiDone: ai.done,
@@ -114,7 +119,9 @@ function saveEvaluation(
     ...evaluation,
     aiError,
     aiEvaluatedAt: ai || aiError ? new Date().toISOString() : null,
-  }, selection.homework.completion_version);
+  }, selection.homework.completion_version, {
+    checklist, homework: selection.homework, expectedChecklistVersion: selection.expectedChecklistVersion,
+  });
 }
 
 export async function POST(request: Request) {
@@ -156,16 +163,16 @@ export async function POST(request: Request) {
       imageBytes: new Uint8Array(await file.arrayBuffer()),
       mimeType: file.type,
     })));
-    const { ai, aiError } = await evaluateSelection(homework, [...retainedImages, ...newImages], requestId);
+    const { ai, aiError, checklist } = await evaluateSelection(homework, [...retainedImages, ...newImages], requestId);
 
-    committed = saveEvaluation(selection, session.id, imagePaths, ai, aiError);
+    committed = saveEvaluation(selection, session.id, imagePaths, ai, aiError, checklist);
     if (!committed) {
       return NextResponse.json({ error: "Darbo būsena pasikeitė vertinant. Atnaujink puslapį prieš pateikdamas dar kartą." }, { status: 409 });
     }
 
     // AI approval requires a complete *and* correct solution. Incorrect or
     // unverifiable work stays active with its photos and feedback for a retry.
-    return submissionResponse(imagePaths, ai, aiError);
+    return submissionResponse(imagePaths, getHomeworkById(homework.id)?.done_at ? ai : ai && { ...ai, done: false }, aiError);
   } catch (err) {
     console.error("[upload] failed:", err);
     return NextResponse.json(

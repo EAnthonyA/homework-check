@@ -932,3 +932,141 @@ test("number clarification opens directly for matching questions and recovers a 
   assert.equal(part.attempt, 1);
   assert.equal(part.question, question);
 });
+
+test("the saved photo checklist needs two readings even when the primary is all-correct", async (t) => {
+  const { evaluateHomeworkChecklist } = await import("../src/lib/ai");
+  const calls: string[] = [];
+  let agree = false;
+  process.env.GEMINI_API_KEY = "test-key";
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    calls.push(url);
+    const verifier = url.includes("gemini-3.1-pro-preview");
+    const result = {
+      done: true, correct: true, canVerifyCorrectness: true,
+      debug: {
+        assignedParts: ["p. 21, 33b"],
+        checks: [{
+          part: "p. 21, 33b", verdict: "correct",
+          questionRead: verifier && !agree ? "Kiek yra 8 + 4?" : "Kiek yra 8 + 9?",
+          answerRead: "17",
+        }],
+      },
+    };
+    return geminiResponse(result);
+  });
+
+  const disagreement = await evaluateHomeworkChecklist(gradingInput, "photo-disagreement");
+  assert.equal(calls.length, 2);
+  assert.equal(disagreement.evaluation?.correct, null);
+  assert.equal(disagreement.checklist.exercises[0].status, "needs_input");
+  assert.equal(disagreement.checklist.exercises[0].questionConfirmed, false);
+
+  agree = true;
+  const agreement = await evaluateHomeworkChecklist(gradingInput, "photo-agreement");
+  assert.equal(calls.length, 4);
+  assert.equal(agreement.evaluation?.correct, true);
+  assert.equal(agreement.checklist.exercises[0].status, "correct");
+});
+
+test("photo checklist keeps page-specific exercises and protects missing school pages", async () => {
+  const { buildPhotoChecklist, checklistComplete, editChecklist } = await import("../src/lib/homework-checklist");
+  const buildReading = (model: string, labels: string[]) => ({
+    model,
+    rawResponse: "",
+    notes: [],
+    taskTextVisibility: "clear" as const,
+    handwritingLegibility: "clear" as const,
+    assignedParts: labels,
+    checks: labels.map(part => ({ part, verdict: "correct" as const, questionRead: "Kiek yra 8 + 4?", answerRead: "12", reason: "" })),
+  });
+  const primary = buildReading("primary", ["p. 21, 33b", "p. 22, 33b"]);
+  const verifier = buildReading("verifier", ["page 21, 33 b)", "p. 22, 33b"]);
+  const checklist = buildPhotoChecklist("Atlik p. 21–23.", primary, verifier);
+
+  assert.deepEqual(checklist.exercises.map(({ id, status }) => [id, status]), [
+    ["p-21-33-b", "correct"], ["p-22-33-b", "correct"], ["p-23", "needs_input"],
+  ]);
+  assert.equal(checklistComplete(checklist), false);
+  assert.equal(editChecklist(checklist, [], ["p-23"], true)?.exercises[2].removalRequested, true);
+
+  const expanded = editChecklist(checklist, ["p. 23, 50"], [], true)!;
+  assert.equal(expanded.scope, "child");
+  assert.deepEqual(expanded.exercises.map(exercise => exercise.id), ["p-21-33-b", "p-22-33-b", "p-23", "p-23-50"]);
+  assert.equal(checklistComplete(expanded), false);
+});
+
+test("exercise removal requires a parent decision and survives replacement", async () => {
+  const { buildPhotoChecklist, checklistComplete, editChecklist, mergePhotoChecklist } = await import("../src/lib/homework-checklist");
+  const item = homework("removal-approval");
+  const initial = editChecklist(buildPhotoChecklist("", null, null), ["33b", "33d"], [], true)!;
+  assert.equal(repo.commitSubmission({ userId: "kid", homeworkId: item.id, imagePaths: ["/saved.jpg"] }, 0,
+    { checklist: initial, expectedChecklistVersion: null, homework: item }), true);
+  const submission = repo.getSubmission("kid", item.id)!;
+  const state = { homework: item, submission, checklist: initial };
+  const requested = editChecklist(initial, [], ["33-b"], false)!;
+  assert.equal(requested.exercises.length, 2);
+  assert.equal(checklistComplete({ ...requested, exercises: requested.exercises.map(exercise => ({ ...exercise, status: "correct" })) }), false);
+  assert.equal(repo.commitChecklistEdit(state, requested)?.completed, false);
+  const saved = repo.getChecklist(submission)!.checklist;
+  assert.equal(saved.exercises[0].removalRequested, true);
+  assert.equal(mergePhotoChecklist(saved, { ...initial, exercises: [initial.exercises[1]] }).exercises[0].removalRequested, true);
+  assert.equal(repo.decideChecklistRemoval(state, "33-b", true), null);
+  assert.equal(repo.decideChecklistRemoval({ ...state, checklist: saved }, "33-b", false)?.completed, false);
+  const rejected = repo.getChecklist(submission)!.checklist;
+  assert.equal(rejected.exercises.length, 2);
+  assert.equal(rejected.exercises[0].removalRequested, false);
+  const again = editChecklist(rejected, [], ["33-b"], false)!;
+  assert.equal(repo.commitChecklistEdit({ ...state, checklist: rejected }, again)?.completed, false);
+  const pending = repo.getChecklist(submission)!.checklist;
+  assert.equal(repo.decideChecklistRemoval({ ...state, checklist: pending }, "33-b", true)?.completed, false);
+  assert.deepEqual(repo.getChecklist(submission)!.checklist.exercises.map(exercise => exercise.id), ["33-d"]);
+});
+
+test("text results cannot complete a changed checklist or a parent-reopened submission", async () => {
+  const { buildPhotoChecklist, editChecklist } = await import("../src/lib/homework-checklist");
+  const item = homework("text-retry-conflict");
+  const original = editChecklist(buildPhotoChecklist("", null, null), ["33b"], [], false)!;
+  assert.equal(repo.commitSubmission({ userId: "kid", homeworkId: item.id, imagePaths: ["/saved.jpg"] }, 0,
+    { checklist: original, expectedChecklistVersion: null, homework: item }), true);
+  const submission = repo.getSubmission("kid", item.id)!;
+  const answers = [{ id: "33-b", answer: "12", question: "Kiek yra 8 + 4?", corrected: true }];
+  const grading = { model: "text", results: new Map([["33-b", { status: "correct" as const, hint: "" }]]) };
+  const initial = { homework: item, submission, checklist: original };
+  const claimed = repo.claimTextCheck(initial, "before-edit", "{}", answers, Date.now() + 60_000)!;
+
+  assert.equal(repo.claimTextCheck(initial, "stale", "{}", answers, Date.now() + 60_000), null);
+  const edited = editChecklist(claimed.checklist, [], [], true)!;
+  assert.equal(repo.commitChecklistEdit(claimed, edited)?.completed, false);
+  assert.equal(repo.finishTextCheck(claimed, "before-edit", ["33-b"], grading), null);
+  assert.equal(repo.getChecklist(submission)?.checklist.exercises[0].answer, "12");
+
+  const latest = { ...initial, checklist: repo.getChecklist(submission)!.checklist };
+  const second = repo.claimTextCheck(latest, "before-reopen", "{}", answers, Date.now() + 60_000)!;
+  repo.markHomeworkDone(item.id, "parent");
+  repo.reopenHomework(item.id, "parent");
+  assert.equal(repo.finishTextCheck(second, "before-reopen", ["33-b"], grading), null);
+  assert.equal(repo.getHomeworkById(item.id)?.done_at, null);
+
+  const reopened = { ...initial, homework: repo.getHomeworkById(item.id)!, checklist: repo.getChecklist(submission)!.checklist };
+  const expired = repo.claimTextCheck(reopened, "expired", "{}", answers, Date.now() - 1)!;
+  assert.equal(repo.finishTextCheck(expired, "expired", ["33-b"], grading)?.completed, false);
+  assert.equal(repo.getChecklist(submission)?.checklist.exercises[0].status, "error");
+
+  const current = { ...reopened, checklist: repo.getChecklist(submission)!.checklist };
+  const beforeReplacement = repo.claimTextCheck(current, "before-replacement", "{}", answers, Date.now() + 60_000)!;
+  const replacement = { userId: "kid", homeworkId: item.id, imagePaths: ["/new.jpg"], expectedRevision: submission.revision };
+  const replacementChecklist = editChecklist(buildPhotoChecklist("", null, null), ["33b"], [], true)!;
+  const version = current.homework.completion_version;
+  assert.equal(repo.commitSubmission(replacement, version, {
+    checklist: replacementChecklist, expectedChecklistVersion: current.checklist.version, homework: current.homework,
+  }), false);
+  assert.equal(repo.commitSubmission(replacement, version, {
+    checklist: replacementChecklist, expectedChecklistVersion: beforeReplacement.checklist.version, homework: current.homework,
+  }), true);
+  assert.equal(repo.finishTextCheck(beforeReplacement, "before-replacement", ["33-b"], grading), null);
+
+  const next = { ...current, submission: repo.getSubmission("kid", item.id)!, checklist: replacementChecklist };
+  const accepted = repo.claimTextCheck(next, "fresh", "{}", answers, Date.now() + 60_000)!;
+  assert.equal(repo.finishTextCheck(accepted, "fresh", ["33-b"], grading)?.completed, true);
+  assert.equal(repo.getHomeworkById(item.id)?.done_source, "ai");
+});
