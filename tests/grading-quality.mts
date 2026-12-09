@@ -34,6 +34,49 @@ const questions = {
   unclear: "Kiek yra 54 ÷ 6?",
   missing: "Kiek yra 6 × 6?",
 };
+const divisibilityInstruction = "Išrinkite tuos skaičius, kurie dalijasi iš:";
+const divisibilityPrompt = "Atranka iš sąrašo. Duoti skaičiai: 120; 345; 412; 500; 618; 723; 810; 904; 1300. " + divisibilityInstruction;
+const divisibilityQuestion = divisibilityPrompt + " c) 10;";
+const divisibilityCorrection = "Kurie iš skaičių 120, 345, 412, 500, 618, 723, 810, 904 ir 1300 dalijasi iš 10?";
+const divisibilityAnswer = "120, 500, 810, 1300";
+
+function seedFragmentedChecklist() {
+  const note = "Išspręsk 12 užduotį.";
+  db.prepare("INSERT INTO homework_items (id, source_id, subject, description, due_date) VALUES ('divisibility', 'divisibility', 'Matematika', ?, '2030-01-01')")
+    .run(note);
+  const debug = {
+    model: "quality-primary",
+    checks: [
+      { part: "12 a)", questionRead: divisibilityPrompt + " a) 2;" },
+      { part: "12 c)", questionRead: "c) 10;" },
+    ],
+    verification: {
+      model: "quality-verifier",
+      checks: [
+        { part: "12 a)", questionRead: divisibilityInstruction + " a) 2;" },
+        { part: "12 c)", questionRead: divisibilityInstruction + " c) 10;" },
+      ],
+    },
+  };
+  db.prepare("INSERT INTO submissions (id, user_id, homework_id, image_path, ai_debug) VALUES ('divisibility', 'kid', 'divisibility', '/api/uploads/worksheet.png', ?)")
+    .run(JSON.stringify(debug));
+  const exercises = debug.checks.map(({ part, questionRead }, index) => ({
+    id: index === 0 ? "12-a" : "12-c",
+    name: part,
+    page: null,
+    required: true,
+    status: index === 0 ? "correct" : "needs_input",
+    question: questionRead,
+    questionConfirmed: index === 0,
+    questionCorrection: null,
+    answer: "",
+    hint: "",
+    checkedBy: index === 0 ? "text" : null,
+  }));
+  db.prepare("INSERT INTO homework_checklists (submission_id, revision, assignment, checklist) VALUES ('divisibility', 1, ?, ?)")
+    .run(JSON.stringify(["Matematika", note, null]), JSON.stringify({ version: 3, scope: "child", exercises }));
+  return note;
+}
 
 function photoEvaluation(verifier: boolean) {
   const checks = [
@@ -92,12 +135,17 @@ const provider = createServer(async (req, res) => {
 
       // Omit an item once to exercise mixed batch results and recovery after refresh.
       payload = inputs.filter(input => input.question !== questions.missing || omittedMissingAnswer)
-        .map(input => ({ id: input.id, status: ["11", "8"].includes(input.answer) ? "incorrect" : "correct",
-          hint: ({ "11": "Dar kartą sudėk abu skaičius.", "8": "Patikrink dalybą daugybos veiksmu." } as Record<string, string>)[input.answer] ?? "",
+        .map(input => ({ id: input.id, status: ["11", "8", "120"].includes(input.answer) ? "incorrect" : "correct",
+          hint: ({
+            "11": "Dar kartą sudėk abu skaičius.",
+            "8": "Patikrink dalybą daugybos veiksmu.",
+            "120": "Patikrink ir kitus sąrašo skaičius.",
+          } as Record<string, string>)[input.answer] ?? "",
           ...(input.originalQuestion && { similarity: input.question.includes("2 + 2") ? 20 : 95 }) }));
       if (inputs.some(input => input.question === questions.missing)) omittedMissingAnswer = true;
     } else {
       assert.equal(requestParts.filter((part: { inlineData?: unknown }) => part.inlineData).length, 2);
+      assert.match(parsed.systemInstruction.parts[0].text, /For each subpart, repeat the complete shared prompt verbatim/);
       const verifier = Boolean(req.url?.includes("quality-verifier"));
       photoCalls.push(verifier ? "verifier" : "primary");
       payload = photoEvaluation(verifier);
@@ -323,6 +371,38 @@ try {
   assert.deepEqual(await otherHistory.json(), { items: [] });
   assert.equal((await other.request.get(base + "/api/homework/history")).status(), 403);
   console.log("PASS photo upload, partial progress, list confirmation, corrected question, bulk retry, saved failure, completion, child and parent history");
+
+  const divisibilityNote = seedFragmentedChecklist();
+  await page.goto(base + "/kid");
+  const divisibilityCard = page.locator("article").filter({ hasText: divisibilityNote });
+  const subpart = divisibilityCard.locator('[data-exercise="12-c"]');
+  await subpart.getByRole("checkbox").check();
+  const question = subpart.getByLabel("Patikrink ir, jei reikia, pataisyk sąlygą");
+  const answer = subpart.getByLabel("Tavo atsakymas");
+  assert.equal(await question.inputValue(), divisibilityQuestion);
+  await subpart.evaluate((element: HTMLElement) => element.scrollIntoView({ block: "center" }));
+  await page.screenshot({ path: path.join(screenshots, "shared-prompt-01.png") });
+
+  const checkSubpart = divisibilityCard.getByRole("button", { name: "Patikrinti šią dalį" });
+  await answer.fill("120");
+  await checkSubpart.click();
+  await feedback.getByText("Patikrink ir kitus sąrašo skaičius.").waitFor();
+  assert.deepEqual(textCalls[4], [{ id: "12-c", question: divisibilityQuestion, answer: "120" }]);
+  await page.screenshot({ path: path.join(screenshots, "shared-prompt-02.png") });
+  await feedback.getByRole("button", { name: "Taisyti atsakymą" }).click();
+
+  await question.fill(divisibilityCorrection);
+  await answer.fill(divisibilityAnswer);
+  await checkSubpart.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: path.join(screenshots, "shared-prompt-03.png") });
+  await checkSubpart.click();
+  await feedback.getByRole("heading", { name: "Darbas atliktas!" }).waitFor();
+  assert.deepEqual(textCalls[5], [{
+    id: "12-c", question: divisibilityCorrection, answer: divisibilityAnswer, originalQuestion: divisibilityQuestion,
+  }]);
+  await page.screenshot({ path: path.join(screenshots, "shared-prompt-04.png") });
+  assert.equal(db.prepare("SELECT done_source FROM homework_items WHERE id = 'divisibility'").get()?.done_source, "ai");
+  console.log("PASS saved worksheet subpart uses its full shared prompt for typed grading and correction comparison");
 } finally {
   if (browser) await browser.close();
   if (app) {

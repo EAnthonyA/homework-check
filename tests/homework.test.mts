@@ -995,6 +995,45 @@ test("photo checklist keeps page-specific exercises and protects missing school 
   assert.equal(checklistComplete(expanded), false);
 });
 
+test("photo checklist recovers shared text only from a matching sibling on the same page", async () => {
+  const { buildPhotoChecklist } = await import("../src/lib/homework-checklist");
+  const instruction = "Išrinkite tuos skaičius, kurie dalijasi iš:";
+  const prompt = "Duoti skaičiai: 15; 20; 45. " + instruction;
+  const target = "p. 21, 12c";
+  const sibling = "p. 21, 12a";
+  const buildReading = (model: string, questions: [string, string][]) => ({
+    model,
+    rawResponse: "",
+    notes: [],
+    taskTextVisibility: "clear" as const,
+    handwritingLegibility: "clear" as const,
+    assignedParts: questions.map(([part]) => part),
+    checks: questions.map(([part, questionRead]) => ({
+      part, questionRead, verdict: "correct" as const, answerRead: "20", reason: "",
+    })),
+  });
+  const first = buildReading("primary", [[sibling, prompt + " a) 5;"], [target, "c) 10;"]]);
+  const second = buildReading("verifier", [[sibling, instruction + " a) 5;"], [target, instruction + " c) 10;"]]);
+  const targetExercise = (primary: typeof first, verifier: typeof second) =>
+    buildPhotoChecklist("", primary, verifier).exercises.find(exercise => exercise.name === target)!;
+
+  const recovered = targetExercise(first, second);
+  assert.equal(recovered.question, prompt + " c) 10;");
+  assert.equal(recovered.questionConfirmed, false);
+  assert.equal(recovered.status, "needs_input");
+
+  for (const verifier of [
+    buildReading("verifier", [[sibling, instruction + " a) 5;"], [target, instruction + " c) 100;"]]),
+    buildReading("verifier", [["p. 22, 12a", instruction + " a) 5;"], [target, instruction + " c) 10;"]]),
+    buildReading("verifier", [[target, "c) 10;"]]),
+  ]) {
+    const unresolved = targetExercise(first, verifier);
+    assert.equal(unresolved.question, "c) 10;");
+    assert.equal(unresolved.questionConfirmed, false);
+    assert.equal(unresolved.status, "needs_input");
+  }
+});
+
 test("exercise removal requires a parent decision and survives replacement", async () => {
   const { buildPhotoChecklist, checklistComplete, editChecklist, mergePhotoChecklist } = await import("../src/lib/homework-checklist");
   const item = homework("removal-approval");

@@ -1,7 +1,7 @@
 import { exerciseKey, questionReading, MAX_EXERCISES, parseInventory, reconcileExercises, sameInventory, type ExerciseResult } from "./exercise-progress";
 import { assignmentText, currentTextCheck, getChecklist, listExerciseRetries, type HomeworkRow, type RetryRecord, type SubmissionWithUser } from "./repo";
 import { sanitizeFreeText } from "./sanitize";
-import { buildPhotoChecklist, exerciseIdentity, type ChecklistView } from "./homework-checklist";
+import { buildPhotoChecklist, exerciseIdentity, withSharedQuestionContext, type ChecklistView } from "./homework-checklist";
 
 function parseFeedbackParts(value: string | null): string[] {
   if (!value) return [];
@@ -184,7 +184,7 @@ function checklistView(
     return { ...legacyChecklist(homework, debug, exercises, unverifiedManualTask), checking: [], assignmentChanged: false };
   }
 
-  const checklist = stored.checklist;
+  const checklist = withSharedQuestionContext(stored.checklist, debug, debug?.verification ?? null);
   const checking = checkingExerciseIds(submission, homework, checklist.version);
   return { ...checklist, checking, assignmentChanged: Boolean(homework && !homework.done_at && stored.assignment !== assignmentText(homework)) };
 }

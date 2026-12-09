@@ -1,5 +1,5 @@
 import type { HomeworkAssessmentEvidence } from "./ai";
-import { exerciseKey, MAX_EXERCISES, reconcileExercises, sameInventory, type ExerciseResult } from "./exercise-progress";
+import { exerciseKey, MAX_EXERCISES, questionReading, reconcileExercises, sameInventory, type ExerciseResult } from "./exercise-progress";
 import { sanitizeFreeText } from "./sanitize";
 
 export const MAX_TEXT_CHECKS = 10;
@@ -108,6 +108,99 @@ function readableQuestion(value: string) {
   return Boolean(value && !/neįskaitom/iu.test(value) && value.length < MAX_EXERCISE_QUESTION);
 }
 
+function splitSubpart(id: string, question: string) {
+  const identity = id.match(/^((?:p-\d+-)?\d+)-([a-z])$/u);
+  if (!identity || !readableQuestion(question)) return null;
+
+  const marker = question.match(new RegExp(`(?:^|\\s)\\(?${identity[2]}\\)\\s+`, "iu"));
+  if (!marker || marker.index === undefined) return null;
+
+  const prefix = question.slice(0, marker.index).trim();
+  const suffix = question.slice(marker.index).trim();
+  const body = suffix.slice(marker[0].trim().length).trim().replace(/[.;]$/u, "");
+  if (!body || /\s\(?[a-z]\)\s/iu.test(body)) return null;
+
+  return { family: identity[1], prefix, suffix, body };
+}
+
+export function isNumericSubpartFragment(id: string, question: string) {
+  const subpart = splitSubpart(id, question);
+  return Boolean(subpart && !subpart.prefix && /^[+-]?\d+(?:[,.]\d+)?$/u.test(subpart.body));
+}
+
+type SubpartReading = NonNullable<ReturnType<typeof splitSubpart>>;
+
+function subpartReadings(evidence: HomeworkAssessmentEvidence) {
+  const readings = new Map<string, SubpartReading | null>();
+  for (const check of evidence.checks) {
+    const { id } = exerciseIdentity(check.part);
+    readings.set(id, readings.has(id) ? null : splitSubpart(id, check.questionRead));
+  }
+
+  return readings;
+}
+
+function sharedLeadIn(
+  exerciseId: string,
+  target: SubpartReading,
+  fragment: ReturnType<typeof subpartReadings>,
+  instruction: ReturnType<typeof subpartReadings>,
+) {
+  // The other reader must repeat the same instruction for this sibling and the target.
+  // Only then can that sibling's longer printed lead-in supply the missing context.
+  const candidates = new Set<string>();
+  for (const [id, sibling] of fragment) {
+    if (id === exerciseId || sibling?.family !== target.family) continue;
+
+    const matchingSibling = instruction.get(id);
+    if (matchingSibling?.body !== sibling.body || matchingSibling.prefix !== target.prefix) continue;
+    if (sibling.prefix !== target.prefix && !sibling.prefix.endsWith(` ${target.prefix}`)) continue;
+
+    candidates.add(sibling.prefix);
+  }
+
+  return candidates.size === 1 ? [...candidates][0] : "";
+}
+
+function recoverSharedQuestion(exercise: ChecklistExercise, fragment: ReturnType<typeof subpartReadings>, instruction: ReturnType<typeof subpartReadings>) {
+  const short = fragment.get(exercise.id);
+  const longer = instruction.get(exercise.id);
+  if (!short || short.prefix || !longer?.prefix || short.body !== longer.body) return "";
+
+  const current = questionReading(exercise.question);
+  if (current !== questionReading(short.suffix) && current !== questionReading(`${longer.prefix} ${longer.suffix}`)) return "";
+
+  const leadIn = sharedLeadIn(exercise.id, longer, fragment, instruction);
+  const question = `${leadIn} ${short.suffix}`;
+  return leadIn && readableQuestion(question) && questionReading(question) !== current ? question : "";
+}
+
+export function withSharedQuestionContext(
+  checklist: HomeworkChecklist,
+  first: HomeworkAssessmentEvidence | null,
+  second: HomeworkAssessmentEvidence | null,
+): HomeworkChecklist {
+  if (!first?.model || !second?.model || first.model === second.model) return checklist;
+  const left = subpartReadings(first);
+  const right = subpartReadings(second);
+  const exercises = checklist.exercises.map(exercise => {
+    if (exercise.status === "correct" || exercise.questionCorrection) return exercise;
+
+    const question = recoverSharedQuestion(exercise, left, right) || recoverSharedQuestion(exercise, right, left);
+    if (!question) return exercise;
+
+    return {
+      ...exercise,
+      question,
+      // Only one model read the additional context. Let the child verify the prefilled text.
+      questionConfirmed: false,
+      hint: exercise.proposedQuestion ? "" : exercise.hint,
+    };
+  });
+
+  return { ...checklist, exercises };
+}
+
 function matchingExercise(id: string, exercises: ChecklistExercise[]) {
   const exact = exercises.find(exercise => exercise.id === id);
   if (exact) return exact;
@@ -161,6 +254,8 @@ function photoExercise(label: string, results: Map<string, ExerciseResult>, read
     reading.checks.filter(check => exerciseIdentity(check.part).id === exercise.id));
 
   exercise.question = result?.question || readingsForPart.find(check => readableQuestion(check.questionRead))?.questionRead || "";
+  if (isNumericSubpartFragment(exercise.id, exercise.question)) return exercise;
+
   exercise.questionConfirmed = Boolean(result?.question);
   exercise.hint = result?.hint ?? "";
 
@@ -197,7 +292,7 @@ export function buildPhotoChecklist(
     && exercises.length <= MAX_EXERCISES && sameInventory(left, right, results));
   if (completeInventory) exercises.forEach(exercise => { exercise.required = true; });
 
-  return { version: 0, scope: completeInventory ? "photos" : "unconfirmed", exercises };
+  return withSharedQuestionContext({ version: 0, scope: completeInventory ? "photos" : "unconfirmed", exercises }, first, second);
 }
 
 export function checklistComplete(checklist: HomeworkChecklist) {
