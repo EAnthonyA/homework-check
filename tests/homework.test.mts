@@ -1105,6 +1105,21 @@ test("photo checklist recovers shared text only from a matching sibling on the s
   }
 });
 
+test("confirming a fully correct unconfirmed checklist completes the homework", async () => {
+  const { buildPhotoChecklist, editChecklist } = await import("../src/lib/homework-checklist");
+  const item = homework("confirm-correct-checklist");
+  const checklist = editChecklist(buildPhotoChecklist("", null, null), ["12a", "12b"], [], false)!;
+  checklist.exercises.forEach(exercise => { exercise.status = "correct"; });
+  assert.equal(repo.commitSubmission({ userId: "kid", homeworkId: item.id, imagePaths: ["/saved.jpg"] }, 0,
+    { checklist, expectedChecklistVersion: null, homework: item }), true);
+  assert.equal(repo.getHomeworkById(item.id)?.done_at, null);
+
+  const submission = repo.getSubmission("kid", item.id)!;
+  const confirmed = editChecklist(checklist, [], [], true)!;
+  assert.equal(repo.commitChecklistEdit({ homework: item, submission, checklist }, confirmed)?.completed, true);
+  assert.equal(repo.getHomeworkById(item.id)?.done_source, "ai");
+});
+
 test("exercise removal requires a parent decision and survives replacement", async () => {
   const { buildPhotoChecklist, checklistComplete, editChecklist, mergePhotoChecklist } = await import("../src/lib/homework-checklist");
   const item = homework("removal-approval");
