@@ -188,6 +188,23 @@ function ListEditor({ checklist, schoolNote, pending, edit }: {
   );
 }
 
+function ConfirmCompletedList({ schoolNote, pending, confirm }: {
+  schoolNote: string;
+  pending: boolean;
+  confirm: () => void;
+}) {
+  return (
+    <div role="status" className="space-y-2 rounded-lg bg-paper p-3 text-sm text-ink">
+      <p className="font-semibold">Visos sąrašo dalys patikrintos. Ar tai visas namų darbas?</p>
+      <p className="break-words text-ink-soft">{schoolNote}</p>
+      <p className="text-ink-soft">Jei trūksta dalių, pridėk jas žemiau.</p>
+      <button type="button" className="btn btn-primary w-full" disabled={pending} onClick={confirm}>
+        Taip, visas darbas atliktas
+      </button>
+    </div>
+  );
+}
+
 function UnresolvedExercises({ homeworkId, parts, existingRequest, onContinue }: {
   homeworkId: string;
   parts: string[];
@@ -261,6 +278,8 @@ export function ExerciseReview({ homeworkId, revision, checklist, schoolNote, he
   });
   const pending = mutation.isPending || pendingParts.length > 0;
   const atLimit = selected.length >= MAX_TEXT_CHECKS;
+  const needsCompletionConfirmation = checklist.scope === "unconfirmed" && checklist.exercises.length > 0
+    && checklist.exercises.every(exercise => exercise.status === "correct" && !exercise.removalRequested);
 
   function toggle(id: string) {
     setSelectedIds(current => current.includes(id)
@@ -287,6 +306,10 @@ export function ExerciseReview({ homeworkId, revision, checklist, schoolNote, he
   return (
     <section aria-label="Užduoties dalių vertinimas" className="mt-2 space-y-3">
       <ChecklistProgress checklist={checklist} />
+      {needsCompletionConfirmation && (
+        <ConfirmCompletedList schoolNote={schoolNote} pending={pending}
+          confirm={() => edit({ added: [], removed: [], confirm: true })} />
+      )}
       <ListEditor checklist={checklist} schoolNote={schoolNote} pending={pending} edit={edit} />
       <form onSubmit={retry}>
         <fieldset disabled={pending} className="min-w-0">
