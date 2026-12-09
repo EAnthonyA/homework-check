@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
+import Markdown from "react-markdown";
 import { TUTOR_SUBJECTS, type TutorSubject, type TutorTurn } from "@/lib/tutor";
 import { TextArea } from "./ui/text-field";
 
@@ -54,7 +55,12 @@ export function TutorPanel() {
         {turns.map((turn, index) => (
           <div key={index}>
             <p className="ml-6 rounded-lg bg-sheet p-3 text-sm text-ink"><strong>Tu: </strong>{turn.question}</p>
-            <p className="mr-4 mt-2 rounded-lg bg-honey/10 p-3 text-sm leading-relaxed text-ink"><strong>Korepetitorius: </strong>{turn.guidance}</p>
+            <div className="mr-4 mt-2 rounded-lg bg-honey/10 p-3 text-sm leading-relaxed text-ink">
+              <strong>Korepetitorius:</strong>
+              <div className="mt-1 space-y-2 break-words [&_ol]:list-decimal [&_ol]:pl-5 [&_ul]:list-disc [&_ul]:pl-5 [&_li]:my-1 [&_a]:text-pen-deep [&_a]:underline">
+                <Markdown>{turn.guidance}</Markdown>
+              </div>
+            </div>
           </div>
         ))}
         {send.isPending && <p role="status" className="text-sm text-ink-soft">Galvoju…</p>}
