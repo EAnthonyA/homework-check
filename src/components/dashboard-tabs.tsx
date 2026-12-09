@@ -3,10 +3,11 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, type ReactNode, type TouchEvent } from "react";
 import type { AssessmentsResponse, MessagesResponse, TodayResponse } from "./types";
+import { useRemarks } from "./remarks";
 
-export type DashboardTab = "homework" | "tutor" | "assessments" | "messages" | "consultations";
+export type DashboardTab = "homework" | "remarks" | "tutor" | "assessments" | "messages" | "consultations";
 
-const TAB_ORDER: DashboardTab[] = ["homework", "tutor", "assessments", "messages", "consultations"];
+const TAB_ORDER: DashboardTab[] = ["homework", "remarks", "tutor", "assessments", "messages", "consultations"];
 
 export function SwipeableDashboardPanels({
   active,
@@ -67,6 +68,7 @@ export function DashboardTabs({
   includeTutor?: boolean;
 }) {
   const tabRefs = useRef<Partial<Record<DashboardTab, HTMLButtonElement | null>>>({});
+  const remarks = useRemarks();
   const homework = useQuery<TodayResponse>({
     queryKey: ["homework", "today"],
     staleTime: 30_000,
@@ -100,6 +102,7 @@ export function DashboardTabs({
 
   const tabs: Array<{ id: DashboardTab; label: string; count: number | undefined }> = [
     { id: "homework", label: "Namų darbai", count: homework.data?.items.length },
+    { id: "remarks", label: "Pagyrimai ir pastabos", count: remarks.data?.unreadCount || undefined },
     ...(includeTutor ? [{ id: "tutor" as const, label: "Korepetitorius", count: undefined }] : []),
     { id: "assessments", label: "Atsiskaitymai", count: assessments.data?.items.length },
     { id: "messages", label: "Pranešimai", count: messages.data?.items.length },

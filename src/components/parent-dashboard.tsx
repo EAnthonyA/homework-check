@@ -10,6 +10,7 @@ import { SubmissionEvidence } from "./submission-evidence";
 import { HomeworkSections } from "./homework-sections";
 import { AssessmentPreview } from "./assessment-preview";
 import { MessagesPanel } from "./messages-panel";
+import { focusRemark, RemarkAnnouncement, RemarksPanel } from "./remarks";
 import { ConsultationsPanel } from "./consultations-panel";
 import { DashboardTabs, SwipeableDashboardPanels, type DashboardTab } from "./dashboard-tabs";
 import type { SessionProp, TodayResponse } from "./types";
@@ -60,6 +61,10 @@ export function ParentDashboard({ session }: { session: SessionProp }) {
   return (
     <main className="flex flex-1 flex-col pb-10">
       <Header session={session} />
+      <RemarkAnnouncement onOpen={(id) => {
+        setActiveTab("remarks");
+        focusRemark(id);
+      }} />
 
       <section className="px-5 pt-8">
         <div className="flex items-start justify-between gap-3">
@@ -173,6 +178,15 @@ export function ParentDashboard({ session }: { session: SessionProp }) {
             </article>
           );
         }}</HomeworkSections>}
+        </div>
+        <div
+          id="parent-dashboard-remarks-panel"
+          role="tabpanel"
+          aria-labelledby="parent-dashboard-remarks-tab"
+          hidden={activeTab !== "remarks"}
+          className="mt-5"
+        >
+          <RemarksPanel showWeekFilter={session.role === "parent"} />
         </div>
         <div
           id="parent-dashboard-assessments-panel"

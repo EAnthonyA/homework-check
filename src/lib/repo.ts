@@ -5,9 +5,87 @@ import { randomUUID } from "node:crypto";
 import type { StatementSync } from "node:sqlite";
 import { getDb } from "./db";
 import { MAX_PHOTOS } from "./upload-rules";
+import type { Remark, RemarksResponse } from "./remarks";
 import { checklistComplete, mergePhotoChecklist, type HomeworkChecklist, type TextCheckInput, type TextCheckResult } from "./homework-checklist";
 
 export type Role = "parent" | "kid";
+
+type RemarkImport = Omit<Remark, "read">;
+
+export function importRemarks(items: RemarkImport[], today: string): number {
+  const db = getDb();
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const initialized = stmt("SELECT 1 FROM remark_import WHERE singleton = 1").get();
+    const insert = stmt(`
+      INSERT INTO remark_items (id, kind, occurred_at, subject, teacher, body, announcement_day)
+      VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING
+    `);
+    let added = 0;
+    for (const item of items) {
+      const announcementDay = initialized && item.occurredAt.startsWith(today) ? today : null;
+      added += Number(insert.run(
+        item.id, item.kind, item.occurredAt, item.subject, item.teacher, item.body, announcementDay,
+      ).changes);
+    }
+    stmt("INSERT INTO remark_import VALUES (1) ON CONFLICT DO NOTHING").run();
+    db.exec("COMMIT");
+    return added;
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
+const latestAnnouncingRemarkOfDay = `
+  SELECT id FROM remark_items
+  WHERE announcement_day = ? AND kind IN ('praise', 'concern')
+  ORDER BY occurred_at DESC, id DESC
+  LIMIT 1
+`;
+
+export function listRemarks(userId: string, today: string, role: Role): RemarksResponse {
+  const rows = stmt(`
+    SELECT i.id, i.kind, i.occurred_at AS occurredAt, i.subject, i.teacher, i.body,
+      r.read_at IS NOT NULL AS is_read, r.announced_at IS NOT NULL AS is_announced
+    FROM remark_items i
+    LEFT JOIN remark_receipts r ON r.remark_id = i.id AND r.user_id = ?
+    ORDER BY i.occurred_at DESC, i.id DESC
+  `).all(userId) as unknown as (RemarkImport & { is_read: number; is_announced: number })[];
+  const latest = stmt(latestAnnouncingRemarkOfDay).get(today);
+  const recent = rows.find((row) => row.id === latest?.id);
+  const kind = recent?.kind === "praise" || recent?.kind === "concern" ? recent.kind : null;
+  const items = rows.map(({ id, kind, occurredAt, subject, teacher, body, is_read }) => ({
+    id, kind, occurredAt, subject, teacher, body, read: Boolean(is_read),
+  }));
+  const announcement = recent && kind && !recent.is_announced && !recent.is_read
+    ? { id: recent.id, kind, occurredAt: recent.occurredAt, subject: recent.subject,
+      teacher: recent.teacher, body: recent.body, read: false }
+    : null;
+  const mood = role === "kid" && kind === "concern" && !announcement ? null : kind;
+
+  return { items, unreadCount: items.filter((item) => !item.read).length, mood, announcement };
+}
+
+export function markRemarkRead(userId: string, id: string): boolean {
+  const result = stmt(`
+    INSERT INTO remark_receipts (user_id, remark_id, read_at)
+    SELECT ?, id, CURRENT_TIMESTAMP FROM remark_items WHERE id = ?
+    ON CONFLICT(user_id, remark_id) DO UPDATE SET read_at = COALESCE(read_at, excluded.read_at)
+  `).run(userId, id);
+  return result.changes === 1;
+}
+
+export function claimRemarkAnnouncement(userId: string, id: string, today: string): boolean {
+  const result = stmt(`
+    INSERT INTO remark_receipts (user_id, remark_id, announced_at)
+    SELECT ?, id, CURRENT_TIMESTAMP FROM remark_items
+    WHERE id = ? AND id = (${latestAnnouncingRemarkOfDay})
+    ON CONFLICT(user_id, remark_id) DO UPDATE SET announced_at = excluded.announced_at
+    WHERE announced_at IS NULL AND read_at IS NULL
+  `).run(userId, id, today);
+  return result.changes === 1;
+}
 
 // An atomic fixed window shared by all homework items for this user.
 export function consumeTutorRequest(userId: string, now = Date.now()): boolean {

@@ -35,7 +35,7 @@ export function startScheduler(): void {
         console.log(
           `[scheduler] scrape done (+${result.itemsAdded} items, ~${result.itemsChanged} changed); ` +
             `assessments +${result.assessmentsAdded}, ~${result.assessmentsChanged} changed; ` +
-            `messages +${result.messagesAdded}, ~${result.messagesChanged} changed`,
+            `messages +${result.messagesAdded}, ~${result.messagesChanged} changed; remarks +${result.remarksAdded}`,
         );
       } catch (err) {
         console.error("[scheduler] scrape failed:", err);

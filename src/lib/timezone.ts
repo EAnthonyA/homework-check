@@ -22,6 +22,12 @@ export function isFutureOrToday(dateStr: string, today = vilniusDateString()): b
   return dateStr >= today;
 }
 
+export function weekStart(dateStr: string): string {
+  const [year, month, day] = dateStr.split("-").map(Number);
+  const weekday = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
+  return addDays(dateStr, -((weekday + 6) % 7));
+}
+
 export function formatDateHuman(dateStr: string): string {
   const [y, m, d] = dateStr.split("-").map(Number);
   const date = new Date(Date.UTC(y, m - 1, d));

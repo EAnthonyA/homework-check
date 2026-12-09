@@ -38,6 +38,7 @@ const ACCEPT_HTML =
 
 const DEFAULT_ASSESSMENTS_PAGE = "/1/lt/page/control_work/dates_pupil";
 const DEFAULT_MESSAGES_PAGE = "/1/lt/page/message_new/message_list";
+const DEFAULT_REMARKS_PAGE = "/1/lt/page/remark/pupil_parent_list";
 
 function clientHintHeaders(): Record<string, string> {
   return {
@@ -160,11 +161,12 @@ async function fetchPage(jar: CookieJar, pathName: string, label: string, defaul
   return fetchPath(jar, path, label);
 }
 
-async function fetchPath(jar: CookieJar, path: string, label: string): Promise<string> {
+async function fetchPath(jar: CookieJar, path: string, label: string, signal?: AbortSignal): Promise<string> {
   const url = endpoint(path);
   const res = await fetch(url, {
     headers: { ...navHeaders("same-origin"), cookie: jar.header() },
     redirect: "manual",
+    signal,
   });
   jar.update(res);
   const location = res.headers.get("location");
@@ -182,6 +184,11 @@ async function fetchPath(jar: CookieJar, path: string, label: string): Promise<s
 
 export function fetchHomeworkPage(jar: CookieJar): Promise<string> {
   return fetchPage(jar, "HOMEWORK_SOURCE_HOMEWORK_PAGE", "Homework");
+}
+
+export function fetchRemarksPage(jar: CookieJar): Promise<string> {
+  const page = env("HOMEWORK_SOURCE_REMARKS_PAGE") || DEFAULT_REMARKS_PAGE;
+  return fetchPath(jar, page, "Remarks", AbortSignal.timeout(15_000));
 }
 
 export function assessmentsPagePath(): string {

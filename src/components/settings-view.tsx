@@ -71,6 +71,7 @@ export function SettingsView({ session }: { session: SessionProp }) {
         queryClient.invalidateQueries({ queryKey: ["homework"] }),
         queryClient.invalidateQueries({ queryKey: ["assessments"] }),
         queryClient.invalidateQueries({ queryKey: ["messages"] }),
+        queryClient.invalidateQueries({ queryKey: ["remarks"] }),
       ]);
     },
   });

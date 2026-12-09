@@ -160,6 +160,28 @@ CREATE TABLE IF NOT EXISTS message_reads (
   PRIMARY KEY (user_id, message_id)
 );
 
+CREATE TABLE IF NOT EXISTS remark_items (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL CHECK (kind IN ('praise', 'concern', 'info', 'unknown')),
+  occurred_at TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  teacher TEXT NOT NULL,
+  body TEXT NOT NULL,
+  announcement_day TEXT
+);
+
+CREATE TABLE IF NOT EXISTS remark_import (
+  singleton INTEGER PRIMARY KEY CHECK (singleton = 1)
+);
+
+CREATE TABLE IF NOT EXISTS remark_receipts (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  remark_id TEXT NOT NULL REFERENCES remark_items(id) ON DELETE CASCADE,
+  read_at TEXT,
+  announced_at TEXT,
+  PRIMARY KEY (user_id, remark_id)
+);
+
 CREATE TABLE IF NOT EXISTS scrape_runs (
   id TEXT PRIMARY KEY,
   started_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
@@ -176,4 +198,6 @@ CREATE INDEX IF NOT EXISTS idx_assessment_date ON assessment_items(assessment_da
 CREATE INDEX IF NOT EXISTS idx_message_received_at ON message_items(received_at DESC);
 CREATE INDEX IF NOT EXISTS idx_message_attachments_message ON message_attachments(message_id);
 CREATE INDEX IF NOT EXISTS idx_message_reads_message ON message_reads(message_id);
+CREATE INDEX IF NOT EXISTS idx_remarks_announcement ON remark_items(announcement_day, occurred_at DESC);
+CREATE INDEX IF NOT EXISTS idx_remark_receipts_remark ON remark_receipts(remark_id);
 `;

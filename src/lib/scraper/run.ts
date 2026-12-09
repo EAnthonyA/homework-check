@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { CookieJar } from "./cookie-jar";
-import { assessmentsPagePath, fetchAssessmentsPage, fetchHomeworkPage, fetchMessageDetail, fetchMessagesPage, login } from "./source";
+import { assessmentsPagePath, fetchAssessmentsPage, fetchHomeworkPage, fetchMessageDetail, fetchMessagesPage, fetchRemarksPage, login } from "./source";
 import { parseHomework } from "./parse";
 import {
   assessmentDataRowCount,
@@ -13,11 +13,13 @@ import {
   parseAssessments,
 } from "./assessments";
 import { parseMessageDetail, parseMessageList, shouldImportMessage } from "./messages";
+import { parseRemarks } from "./remarks";
 import {
   createScrapeRun,
   deactivateAssessments,
   finishScrapeRun,
   getMessageBySourceId,
+  importRemarks,
   listUpcomingAssessments,
   upsertAssessmentItem,
   upsertHomeworkItem,
@@ -37,6 +39,18 @@ export interface ScrapeResult {
   assessments: AssessmentRow[];
   messagesAdded: number;
   messagesChanged: number;
+  remarksAdded: number;
+}
+
+async function syncRemarks(jar: CookieJar): Promise<number> {
+  try {
+    const added = importRemarks(parseRemarks(await fetchRemarksPage(jar)), vilniusDateString());
+    console.log(`[scraper] remarks saved (+${added})`);
+    return added;
+  } catch (error) {
+    console.error("[scraper] remarks could not be imported; keeping local remarks:", error);
+    return 0;
+  }
 }
 
 function dumpHtml(html: string, page: "homework" | "assessments"): void {
@@ -62,12 +76,14 @@ export async function runScrape(): Promise<ScrapeResult> {
   const assessments: AssessmentRow[] = [];
   let messagesAdded = 0;
   let messagesChanged = 0;
+  let remarksAdded = 0;
 
   try {
     const jar = new CookieJar();
     log("starting login");
     await login(jar);
-    log("login complete; fetching homework page");
+    log("login complete; fetching remarks");
+    remarksAdded = await syncRemarks(jar);
     const html = await fetchHomeworkPage(jar);
     log(`homework page received (${html.length} bytes); fetching messages`);
     let listedMessages: Array<{ sourceId: string; unread: boolean }> | null = [];
@@ -208,17 +224,20 @@ export async function runScrape(): Promise<ScrapeResult> {
 
     finishScrapeRun(runId, {
       status: "success",
-      itemsAdded: itemsAdded + assessmentsAdded + messagesAdded,
+      itemsAdded: itemsAdded + assessmentsAdded + messagesAdded + remarksAdded,
       itemsChanged: itemsChanged + assessmentsChanged + messagesChanged,
     });
     log(
       `complete: homework +${itemsAdded}/~${itemsChanged}, assessments +${assessmentsAdded}/~${assessmentsChanged}, messages +${messagesAdded}/~${messagesChanged}`,
     );
-    return { itemsAdded, itemsChanged, items, assessmentsAdded, assessmentsChanged, assessments, messagesAdded, messagesChanged };
+    return {
+      itemsAdded, itemsChanged, items, assessmentsAdded, assessmentsChanged, assessments,
+      messagesAdded, messagesChanged, remarksAdded,
+    };
   } catch (err) {
     finishScrapeRun(runId, {
       status: "error",
-      itemsAdded,
+      itemsAdded: itemsAdded + remarksAdded,
       itemsChanged,
       error: err instanceof Error ? err.message : String(err),
     });

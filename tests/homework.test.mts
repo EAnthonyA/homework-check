@@ -13,7 +13,9 @@ import {
   parseAssessments,
 } from "../src/lib/scraper/assessments";
 import { parseMessageDetail, parseMessageList, shouldImportMessage } from "../src/lib/scraper/messages";
+import { parseRemarks } from "../src/lib/scraper/remarks";
 import { assessmentsPagePath } from "../src/lib/scraper/source";
+import { weekStart } from "../src/lib/timezone";
 
 const directory = mkdtempSync(path.join(tmpdir(), "homework-unit-"));
 process.env.DB_PATH = path.join(directory, "test.db");
@@ -112,6 +114,50 @@ test("an unavailable or empty assessment schedule cannot retire existing upcomin
   assert.equal(canReconcileAssessmentSchedule(0, 1, true), false);
   assert.equal(canReconcileAssessmentSchedule(1, 1, true), true);
   assert.equal(canReconcileAssessmentSchedule(0, 0, false), true);
+});
+
+test("remarks parser reads the source rating icons and rejects incomplete tables", () => {
+  const headers = "<tr><th>Tipas</th><th>Data</th><th>Pamoka</th><th>Mokytojas</th><th>Turinys</th></tr>";
+  const row = (rating: number) => `<tr>
+    <td><img src="/layout/images/rating-${rating}.svg"></td>
+    <td>2026-12-09 12:56:10</td><td><a>Dailė</a></td><td>Mokytoja</td>
+    <td>Pastabos &amp; pagyrimai</td>
+  </tr>`;
+  const html = `<table>${headers}${[0, 1, 2, 9].map(row).join("")}</table>`;
+  const items = parseRemarks(html);
+  assert.deepEqual(items.map((item) => item.kind), ["concern", "praise", "info", "unknown"]);
+  assert.equal(items[0].body, "Pastabos & pagyrimai");
+  assert.equal(items[0].occurredAt, "2026-12-09 12:56:10");
+  assert.equal(items[0].id, parseRemarks(html)[0].id);
+  assert.deepEqual(parseRemarks(`<table>${headers}<tr><td colspan="5">Tuščia</td></tr></table>`), []);
+  assert.throws(() => parseRemarks("<html></html>"), /table was not found/);
+  assert.throws(() => parseRemarks(`<table>${headers}<tr><td>broken</td></tr></table>`), /row layout/);
+});
+
+test("the first remarks import is quiet and later imports are deduplicated and reset at midnight", () => {
+  const date = "2026-12-09";
+  const sample = { subject: "Dailė", teacher: "Mokytoja", body: "Trumpas įrašas." };
+  const initial = { ...sample, id: "initial", kind: "concern", occurredAt: `${date} 08:15:00` } as const;
+  assert.equal(repo.importRemarks([initial], date), 1);
+  assert.equal(repo.listRemarks("kid", date, "kid").announcement, null);
+  assert.equal(repo.listRemarks("kid", date, "kid").unreadCount, 1);
+
+  const later = { ...sample, id: "later", kind: "praise", occurredAt: `${date} 11:15:00` } as const;
+  assert.equal(repo.importRemarks([initial, later], date), 1);
+  assert.equal(repo.importRemarks([initial, later], date), 0);
+  const unknown = { ...sample, id: "unknown", kind: "unknown", occurredAt: `${date} 13:15:00` } as const;
+  assert.equal(repo.importRemarks([unknown], date), 1);
+  assert.equal(repo.listRemarks("kid", date, "kid").announcement?.id, "later");
+  assert.equal(repo.listRemarks("kid", date, "kid").mood, "praise");
+  assert.equal(repo.claimRemarkAnnouncement("kid", "later", date), true);
+  assert.equal(repo.listRemarks("kid", date, "kid").mood, "praise");
+  assert.equal(repo.listRemarks("kid", "2026-12-10", "kid").mood, null);
+  assert.equal(repo.listRemarks("kid", "2026-12-10", "kid").unreadCount, 3);
+});
+
+test("the school week starts on Monday, including across a year boundary", () => {
+  assert.equal(weekStart("2027-01-03"), "2026-12-28");
+  assert.equal(weekStart("2027-01-04"), "2027-01-04");
 });
 
 test("message parser reads full content, attachment paths, unread state, and pagination", () => {

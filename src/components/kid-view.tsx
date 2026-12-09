@@ -12,6 +12,7 @@ import { HomeworkActions } from "./homework-actions";
 import { HomeworkSections } from "./homework-sections";
 import { AssessmentPreview } from "./assessment-preview";
 import { MessagesPanel } from "./messages-panel";
+import { focusRemark, RemarkAnnouncement, RemarksPanel } from "./remarks";
 import { ConsultationsPanel } from "./consultations-panel";
 import { LearningFollowup } from "./learning-followup";
 import { TaskTextCorrection } from "./task-text-correction";
@@ -39,6 +40,10 @@ export function KidView({ session }: { session: SessionProp }) {
   return (
     <main className="flex flex-1 flex-col pb-10">
       <Header session={session} />
+      <RemarkAnnouncement onOpen={(id) => {
+        setActiveTab("remarks");
+        focusRemark(id);
+      }} />
       {retryResult && <RetryResultDialog result={retryResult} dismiss={() => setRetryResult(null)} />}
       <section className="px-5 pt-8">
         <p className="font-hand text-[1.35rem] leading-none text-pen-deep">{formatDateHuman(vilniusDateString())}</p>
@@ -81,6 +86,15 @@ export function KidView({ session }: { session: SessionProp }) {
           <KidHomework key={item.id} item={item} index={i} today={data.date}
             mine={item.submissions.find(submission => submission.userId === session.id)} onResult={setNotice} onChecked={setRetryResult} />
         )}</HomeworkSections>}
+        </div>
+        <div
+          id="kid-dashboard-remarks-panel"
+          role="tabpanel"
+          aria-labelledby="kid-dashboard-remarks-tab"
+          hidden={activeTab !== "remarks"}
+          className="mt-5"
+        >
+          <RemarksPanel />
         </div>
         <div id="kid-dashboard-tutor-panel" role="tabpanel" aria-labelledby="kid-dashboard-tutor-tab"
           hidden={activeTab !== "tutor"} className="mt-5">
