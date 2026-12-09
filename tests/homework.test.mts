@@ -145,10 +145,14 @@ test("the first remarks import is quiet and later imports are deduplicated and r
   const later = { ...sample, id: "later", kind: "praise", occurredAt: `${date} 11:15:00` } as const;
   assert.equal(repo.importRemarks([initial, later], date), 1);
   assert.equal(repo.importRemarks([initial, later], date), 0);
+  const unknown = { ...sample, id: "unknown", kind: "unknown", occurredAt: `${date} 13:15:00` } as const;
+  assert.equal(repo.importRemarks([unknown], date), 1);
   assert.equal(repo.listRemarks("kid", date, "kid").announcement?.id, "later");
   assert.equal(repo.listRemarks("kid", date, "kid").mood, "praise");
+  assert.equal(repo.claimRemarkAnnouncement("kid", "later", date), true);
+  assert.equal(repo.listRemarks("kid", date, "kid").mood, "praise");
   assert.equal(repo.listRemarks("kid", "2026-12-10", "kid").mood, null);
-  assert.equal(repo.listRemarks("kid", "2026-12-10", "kid").unreadCount, 2);
+  assert.equal(repo.listRemarks("kid", "2026-12-10", "kid").unreadCount, 3);
 });
 
 test("the school week starts on Monday, including across a year boundary", () => {

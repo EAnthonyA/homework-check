@@ -37,9 +37,9 @@ export function importRemarks(items: RemarkImport[], today: string): number {
   }
 }
 
-const latestRemarkOfDay = `
+const latestAnnouncingRemarkOfDay = `
   SELECT id FROM remark_items
-  WHERE announcement_day = ?
+  WHERE announcement_day = ? AND kind IN ('praise', 'concern')
   ORDER BY occurred_at DESC, id DESC
   LIMIT 1
 `;
@@ -52,7 +52,7 @@ export function listRemarks(userId: string, today: string, role: Role): RemarksR
     LEFT JOIN remark_receipts r ON r.remark_id = i.id AND r.user_id = ?
     ORDER BY i.occurred_at DESC, i.id DESC
   `).all(userId) as unknown as (RemarkImport & { is_read: number; is_announced: number })[];
-  const latest = stmt(latestRemarkOfDay).get(today);
+  const latest = stmt(latestAnnouncingRemarkOfDay).get(today);
   const recent = rows.find((row) => row.id === latest?.id);
   const kind = recent?.kind === "praise" || recent?.kind === "concern" ? recent.kind : null;
   const items = rows.map(({ id, kind, occurredAt, subject, teacher, body, is_read }) => ({
@@ -80,7 +80,7 @@ export function claimRemarkAnnouncement(userId: string, id: string, today: strin
   const result = stmt(`
     INSERT INTO remark_receipts (user_id, remark_id, announced_at)
     SELECT ?, id, CURRENT_TIMESTAMP FROM remark_items
-    WHERE id = ? AND kind IN ('praise', 'concern') AND id = (${latestRemarkOfDay})
+    WHERE id = ? AND id = (${latestAnnouncingRemarkOfDay})
     ON CONFLICT(user_id, remark_id) DO UPDATE SET announced_at = excluded.announced_at
     WHERE announced_at IS NULL AND read_at IS NULL
   `).run(userId, id, today);

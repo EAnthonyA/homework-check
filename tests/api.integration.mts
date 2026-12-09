@@ -26,6 +26,7 @@ test("authenticated upload, history and undo against the production server", { t
   `);
   insertRemark.run("old", "praise", "2020-01-01 14:00:00", null);
   insertRemark.run("new", "concern", `${today} 14:00:00`, today);
+  insertRemark.run("info", "info", `${today} 15:00:00`, today);
   db.close();
   const secret = "integration-test-session-secret-123456789";
   async function cookie(role: string) {
@@ -81,8 +82,10 @@ test("authenticated upload, history and undo against the production server", { t
     assert.equal((await request("/api/remarks")).status, 401);
     assert.equal((await request(announce, undefined, post)).status, 401);
     assert.deepEqual(await (await request("/api/remarks/old/announce", parent, post)).json(), { claimed: false });
+    assert.deepEqual(await (await request("/api/remarks/info/announce", parent, post)).json(), { claimed: false });
     const initial = await (await request("/api/remarks", parent)).json();
-    assert.equal(initial.unreadCount, 2);
+    assert.equal(initial.unreadCount, 3);
+    assert.equal(initial.items[0].kind, "info");
     assert.equal(initial.mood, "concern");
     assert.equal(initial.announcement.id, "new");
     assert.equal((await (await request("/api/remarks", kid)).json()).mood, "concern");
@@ -95,12 +98,12 @@ test("authenticated upload, history and undo against the production server", { t
     assert.equal((await request("/api/remarks/new/read", parent, post)).status, 200);
     assert.equal((await request("/api/remarks/missing/read", parent, post)).status, 404);
     const parentView = await (await request("/api/remarks", parent)).json();
-    assert.equal(parentView.unreadCount, 1);
-    assert.equal(parentView.items[0].read, true);
+    assert.equal(parentView.unreadCount, 2);
+    assert.equal(parentView.items.find((item: { id: string }) => item.id === "new")?.read, true);
     assert.equal(parentView.announcement, null);
     assert.equal(parentView.mood, "concern");
     const kidView = await (await request("/api/remarks", kid)).json();
-    assert.equal(kidView.unreadCount, 2);
+    assert.equal(kidView.unreadCount, 3);
     assert.equal(kidView.mood, null);
   });
   await t.test("tutor requires a child session and validates requests", async () => {
