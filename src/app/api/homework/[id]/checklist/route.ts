@@ -2,9 +2,11 @@ import { z } from "zod";
 import { evaluateTypedExercises, isAiConfigured } from "@/lib/ai";
 import { getSession } from "@/lib/auth";
 import { MAX_EXERCISES, RETRY_BUDGET_MS } from "@/lib/exercise-progress";
-import { type CheckedPart, editChecklist, MAX_EXERCISE_ANSWER, MAX_EXERCISE_QUESTION, MAX_TEXT_CHECKS } from "@/lib/homework-checklist";
 import {
-  assignmentText, claimTextCheck, commitChecklistEdit, decideChecklistRemoval, finishTextCheck, getChecklist,
+  type CheckedPart, editChecklist, isNumericSubpartFragment, MAX_EXERCISE_ANSWER, MAX_EXERCISE_QUESTION, MAX_TEXT_CHECKS,
+} from "@/lib/homework-checklist";
+import {
+  claimTextCheck, commitChecklistEdit, decideChecklistRemoval, finishTextCheck, getChecklist,
   getHomeworkById, getSubmission, getTextCheck, type ChecklistMutation, type TypedAnswer,
 } from "@/lib/repo";
 import { sanitizeFreeText } from "@/lib/sanitize";
@@ -61,12 +63,11 @@ function getState(current: Exclude<Awaited<ReturnType<typeof currentSubmission>>
   const { homework, submission } = current;
   if (homework.done_at || submission.revision !== input.revision) return conflict();
 
-  const stored = getChecklist(submission);
-  if (stored && stored.assignment !== assignmentText(homework)) {
+  const checklist = submissionView(submission, false, homework).checklist;
+  if (checklist?.assignmentChanged) {
     return error("Pasikeitė mokytojo užduotis. Pateik nuotraukas iš naujo.", 409);
   }
 
-  const checklist = stored?.checklist ?? submissionView(submission, false, homework).checklist;
   if (!checklist || checklist.version !== input.version) return conflict();
 
   // Keep view-only presence and pending fields out of persisted data.
@@ -119,7 +120,7 @@ export async function PUT(request: Request, ctx: Context) {
   return result ? Response.json(result) : conflict();
 }
 
-function typedAnswers(state: ChecklistMutation, exercises: RetryRequest["exercises"]): TypedAnswer[] | null {
+function typedAnswers(state: ChecklistMutation, exercises: RetryRequest["exercises"]): TypedAnswer[] | Response | null {
   const answered = new Set<string>();
   const inputs: TypedAnswer[] = [];
 
@@ -127,11 +128,15 @@ function typedAnswers(state: ChecklistMutation, exercises: RetryRequest["exercis
     const exercise = state.checklist.exercises.find(item => item.id === id);
     if (!exercise || exercise.status === "correct" || answered.has(id)) return null;
 
-    const question = questionOverride ?? exercise.questionCorrection ?? (exercise.questionConfirmed ? exercise.question : "");
+    const original = exercise.question;
+    if (isNumericSubpartFragment(id, original)) {
+      return error("Nematyti visos šios dalies sąlygos. Pateik nuotrauką, kurioje matosi ir bendra užduoties sąlyga.");
+    }
+
+    const question = questionOverride ?? exercise.questionCorrection ?? (exercise.questionConfirmed ? original : "");
     if (!question) return null;
 
     answered.add(id);
-    const original = exercise.question;
     const corrected = question !== original;
     inputs.push({ id, question, answer, corrected, ...(corrected && { originalQuestion: original }) });
   }
@@ -158,6 +163,7 @@ function repeatRequest(current: Exclude<Awaited<ReturnType<typeof currentSubmiss
 
 async function runTextCheck(state: ChecklistMutation, input: RetryRequest, encoded: string) {
   const answers = typedAnswers(state, input.exercises);
+  if (answers instanceof Response) return answers;
   if (!answers) return error("Įrašyk visą sąlygą ir atsakymą prie kiekvienos pasirinktos dalies.");
 
   const deadline = Date.now() + RETRY_BUDGET_MS;

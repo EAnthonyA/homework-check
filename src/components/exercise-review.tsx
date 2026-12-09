@@ -56,7 +56,7 @@ function ExerciseFields({ exercise, draft, change, fieldId }: {
           {exercise.question || exercise.questionCorrection
             ? "Patikrink ir, jei reikia, pataisyk sąlygą"
             : "Įrašyk visą užduoties sąlygą"}
-          <textarea className="rounded-lg border border-rule bg-sheet px-3 py-2 mt-1.5 min-h-24 w-full text-base font-normal" value={question} required
+          <textarea className="field-sizing-content rounded-lg border border-rule bg-sheet px-3 py-2 mt-1.5 min-h-24 max-h-64 w-full text-base font-normal" value={question} required
             maxLength={MAX_EXERCISE_QUESTION} onChange={event => change({ question: event.target.value })} />
         </label>
       ) : (
