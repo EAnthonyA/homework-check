@@ -77,6 +77,7 @@ Full setup and env vars: see `README.md`.
 - UI text is hardcoded Lithuanian inline in components (`<html lang="lt">`). There is no i18n layer yet — README mentions `src/i18n/`, but that directory does not exist.
 - Design tokens are defined in `src/app/globals.css` (`@theme`). Use the utilities (e.g. `bg-sheet`, `bg-paper`, `text-ink`, `text-ink-soft`, `text-ink-faint`, `font-display`, `font-hand`, `rounded-card`, `text-pen`, `text-leaf-deep`, `border-rule`) and the shared `.sheet` / `.btn` classes rather than arbitrary values.
 - For UX changes, capture and show the user screenshots of the complete affected user journey, including the key steps and resulting states. Use a mobile browser viewport representative of a Xiaomi Redmi Note 12 Pro, which the child uses. Present the screenshots for the user's review and ask for explicit approval of the UX before considering the change complete. If screenshots cannot be captured, explain the blocker and do not claim approval.
+- The user cannot preview images in their terminal. When presenting screenshots or other local images for review, open them in the default macOS image viewer using `open` instead of relying on terminal links or inline Markdown images. Request the necessary sandbox escalation if opening the viewer is blocked.
 
 ## Pitfalls
 

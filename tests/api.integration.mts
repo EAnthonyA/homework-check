@@ -67,6 +67,15 @@ test("authenticated upload, history and undo against the production server", { t
     }
     return form;
   }
+  await t.test("tutor requires a child session and validates requests", async () => {
+    const options = (body: unknown) => ({ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const valid = { subject: "math", question: "Kas yra trupmena?", history: [] };
+    assert.equal((await request("/api/tutor", undefined, options(valid))).status, 401);
+    assert.equal((await request("/api/tutor", parent, options(valid))).status, 403);
+    assert.equal((await request("/api/tutor", kid, options({ ...valid, subject: "other" }))).status, 400);
+    assert.equal((await request("/api/tutor", kid, options({ ...valid, question: "  " }))).status, 400);
+    assert.equal((await request("/api/tutor", kid, options(valid))).status, 503);
+  });
   await t.test("parent-only mutations/history and authenticated photos", async () => {
     const exerciseRetry = "/api/homework/overdue/exercise-retry";
     assert.equal((await request(exerciseRetry, undefined, { method: "POST" })).status, 401);

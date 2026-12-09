@@ -5,6 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import Link from "next/link";
 import { History } from "lucide-react";
 import { formatDateHuman, vilniusDateString } from "@/lib/timezone";
+import { TutorPanel } from "./tutor-panel";
 import { Header } from "./header";
 import { SubmissionEvidence } from "./submission-evidence";
 import { HomeworkActions } from "./homework-actions";
@@ -54,8 +55,8 @@ export function KidView({ session }: { session: SessionProp }) {
         {notice && <p role="status" className="mt-4 text-sm text-ink">{notice}</p>}
       </section>
       <div className="mt-7 px-5">
-        <DashboardTabs active={activeTab} onChange={setActiveTab} panelId="kid-dashboard" />
-        <SwipeableDashboardPanels active={activeTab} onChange={setActiveTab}>
+        <DashboardTabs active={activeTab} onChange={setActiveTab} panelId="kid-dashboard" includeTutor />
+        <SwipeableDashboardPanels active={activeTab} onChange={setActiveTab} includeTutor>
         <div
           id="kid-dashboard-homework-panel"
           role="tabpanel"
@@ -80,6 +81,10 @@ export function KidView({ session }: { session: SessionProp }) {
           <KidHomework key={item.id} item={item} index={i} today={data.date}
             mine={item.submissions.find(submission => submission.userId === session.id)} onResult={setNotice} onChecked={setRetryResult} />
         )}</HomeworkSections>}
+        </div>
+        <div id="kid-dashboard-tutor-panel" role="tabpanel" aria-labelledby="kid-dashboard-tutor-tab"
+          hidden={activeTab !== "tutor"} className="mt-5">
+          <TutorPanel />
         </div>
         <div
           id="kid-dashboard-assessments-panel"
