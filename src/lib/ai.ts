@@ -96,6 +96,7 @@ export function isAiConfigured(): boolean {
 
 const DEFAULT_VISION_MODEL = "gemini-3.8-flash";
 const DEFAULT_VERIFIER_MODEL = "gemini-3.1-pro-preview";
+const DEFAULT_TEXT_MODEL = "gemini-3.1-flash-lite";
 
 function visionModel(): string {
   return process.env.GEMINI_VISION_MODEL?.trim() || DEFAULT_VISION_MODEL;
@@ -103,6 +104,10 @@ function visionModel(): string {
 
 function verifierModel(): string {
   return process.env.GEMINI_VERIFIER_MODEL?.trim() || DEFAULT_VERIFIER_MODEL;
+}
+
+function tutorModel(): string {
+  return process.env.GEMINI_TUTOR_MODEL?.trim() || DEFAULT_TEXT_MODEL;
 }
 
 function gradingThinkingLevel(configured: string | undefined, fallback?: ThinkingLevel): ThinkingLevel | undefined {
@@ -510,7 +515,7 @@ const textResult = z.object({
 });
 
 export async function evaluateTypedExercises(input: TextCheckInput[], requestId: string, timeoutMs: number) {
-  const model = process.env.GEMINI_TEXT_GRADING_MODEL?.trim() || visionModel();
+  const model = process.env.GEMINI_TEXT_GRADING_MODEL?.trim() || DEFAULT_TEXT_MODEL;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -579,7 +584,7 @@ export async function createLearningGuidance(input: {
   const timer = setTimeout(() => controller.abort(), 30_000);
   try {
     const response = await client().models.generateContent({
-      model: process.env.GEMINI_TUTOR_MODEL ?? visionModel(),
+      model: tutorModel(),
       contents: [{ role: "user", parts: [{ text: prompt }] }],
       config: { systemInstruction: TUTOR_SYSTEM_INSTRUCTION, temperature: 0.3, abortSignal: controller.signal },
     });
@@ -631,7 +636,7 @@ export async function createStartingHelp(input: {
 
   try {
     const response = await client().models.generateContent({
-      model: process.env.GEMINI_TUTOR_MODEL ?? visionModel(),
+      model: input.image ? visionModel() : tutorModel(),
       contents: [{
         role: "user",
         parts: [
@@ -645,7 +650,7 @@ export async function createStartingHelp(input: {
       config: {
         systemInstruction: instruction,
         responseMimeType: "application/json",
-        mediaResolution: imageResolution(),
+        mediaResolution: input.image ? imageResolution() : undefined,
         temperature: 0.3,
         abortSignal: controller.signal,
       },
@@ -678,7 +683,7 @@ export async function createSubjectTutor(input: {
 }): Promise<string> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 45_000);
-  const model = process.env.GEMINI_TUTOR_MODEL?.trim() || visionModel();
+  const model = tutorModel();
   const context = JSON.stringify(input);
   const instruction = [
     "You are a patient after-school tutor for a fifth-grade student. Reply in simple Lithuanian, with English examples when teaching English.",

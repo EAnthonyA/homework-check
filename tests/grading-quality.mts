@@ -124,7 +124,7 @@ const provider = createServer(async (req, res) => {
     const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
     const requestParts = parsed.contents[0].parts;
     let payload: object;
-    if (req.url?.includes("quality-text")) {
+    if (req.url?.includes("gemini-3.1-flash-lite")) {
       assert.equal(requestParts.length, 1);
       assert.deepEqual(Object.keys(requestParts[0]), ["text"]);
       const inputs = JSON.parse(requestParts[0].text) as (typeof textCalls)[number];
@@ -167,7 +167,7 @@ async function launchApp(providerPort: number) {
     env: { ...process.env, DB_PATH: dbPath, UPLOAD_DIR: uploads, SESSION_SECRET: secret,
       SCRAPE_CRON: "0 0 1 1 *", NODE_ENV: "production",
       GEMINI_API_KEY: "local-test-key", GOOGLE_GEMINI_BASE_URL: "http://127.0.0.1:" + providerPort,
-      GEMINI_VISION_MODEL: "quality-primary", GEMINI_VERIFIER_MODEL: "quality-verifier", GEMINI_TEXT_GRADING_MODEL: "quality-text" },
+      GEMINI_VISION_MODEL: "quality-primary", GEMINI_VERIFIER_MODEL: "quality-verifier", GEMINI_TEXT_GRADING_MODEL: "" },
     stdio: ["ignore", "pipe", "pipe"],
   });
   const ready = new Promise<string>((resolve, reject) => {

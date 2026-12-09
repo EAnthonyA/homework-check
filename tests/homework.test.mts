@@ -36,7 +36,10 @@ const { getDb } = await import("../src/lib/db");
 const { submissionView } = await import("../src/lib/submission-view");
 const { validatePhotos, MAX_PHOTOS, MAX_PHOTO_BYTES } = await import("../src/lib/upload-rules");
 const { saveUpload, discardUnsavedUploads, purgeExpiredUploads, uploadDir } = await import("../src/lib/uploads");
-const { createStartingHelp, evaluateHomeworkImages, evaluateHomeworkSubmission, verifyIncorrectHomeworkImages } = await import("../src/lib/ai");
+const {
+  createLearningGuidance, createStartingHelp, createSubjectTutor,
+  evaluateHomeworkImages, evaluateHomeworkSubmission, verifyIncorrectHomeworkImages,
+} = await import("../src/lib/ai");
 const { parseHelpHistory } = await import("../src/lib/starting-help-history");
 
 after(() => {
@@ -439,7 +442,8 @@ test("Gemini receives all pages in one request and returns one combined verdict"
 
 test("starting help sends the selected part and photo without requiring a submission", async (t) => {
   process.env.GEMINI_API_KEY = "test-key";
-  t.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => {
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    assert.match(url, /\/models\/gemini-3\.8-flash:generateContent/);
     const body = JSON.parse(String(init.body));
     assert.match(String(init.body), /3 užduotis/);
     assert.match(String(init.body), /Never give the final answer/);
@@ -463,7 +467,8 @@ test("starting help retains bounded, sanitized earlier questions for follow-ups"
   assert.deepEqual(parseHelpHistory(JSON.stringify([{ question: 1, guidance: "x" }])), []);
 
   process.env.GEMINI_API_KEY = "test-key";
-  t.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => {
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    assert.match(url, /\/models\/gemini-3\.1-flash-lite:generateContent/);
     assert.match(String(init.body), /Klausimas 2 tekstas/);
     assert.match(String(init.body), /Užuomina 9/);
     assert.match(String(init.body), /Kodėl/);
@@ -471,6 +476,26 @@ test("starting help retains bounded, sanitized earlier questions for follow-ups"
   });
 
   await createStartingHelp({ subject: "Matematika", description: "3 užduotis", details: null, mode: "followup", part: "3", question: "Kodėl?", history });
+});
+
+test("learning hints and both tutor steps use the text model", async (t) => {
+  process.env.GEMINI_API_KEY = "test-key";
+  const guidance = "Pagalvok, nuo ko galėtum pradėti.";
+  const responses = [guidance, guidance, JSON.stringify({ approved: true, offTopic: false })];
+  const fetch = t.mock.method(globalThis, "fetch", async (url: string) => {
+    assert.match(url, /\/models\/gemini-3\.1-flash-lite:generateContent/);
+    return Response.json({ candidates: [{ content: { parts: [{ text: responses.shift() }] } }] });
+  });
+
+  const hint = await createLearningGuidance({
+    subject: "Matematika", description: "3 užduotis", details: null, needsWork: ["3"], reason: "did-not-understand",
+    question: "Nuo ko pradėti?",
+  });
+  const tutor = await createSubjectTutor({ subject: "Matematika", question: "Kas yra lyginis skaičius?", history: [] });
+
+  assert.equal(hint, guidance);
+  assert.equal(tutor, guidance);
+  assert.equal(fetch.mock.callCount(), 3);
 });
 
 test("negative-verdict verifier uses its configured model and high image detail", async (t) => {
