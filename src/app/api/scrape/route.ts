@@ -29,6 +29,7 @@ export async function POST() {
       assessmentsChanged: result.assessmentsChanged,
       messagesAdded: result.messagesAdded,
       messagesChanged: result.messagesChanged,
+      remarksAdded: result.remarksAdded,
     });
   } catch (err) {
     console.error(`[scrape API] manual refresh failed after ${Date.now() - startedAt}ms`);

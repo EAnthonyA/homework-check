@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import localFont from "next/font/local";
 import "./globals.css";
 import { Providers } from "@/components/providers";
+import { RemarkTheme } from "@/components/remarks";
 
 const karla = localFont({
   src: "./fonts/karla.ttf",
@@ -37,7 +38,8 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
     <html lang="lt" className={`${karla.variable} ${fraunces.variable} ${caveat.variable}`}>
       <body className="min-h-dvh bg-paper text-ink antialiased">
         <Providers>
-          <div className="mx-auto flex min-h-dvh w-full max-w-[600px] flex-col">{children}</div>
+          <RemarkTheme />
+          <div className="app-frame mx-auto flex min-h-dvh w-full max-w-[600px] flex-col">{children}</div>
         </Providers>
       </body>
     </html>

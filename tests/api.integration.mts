@@ -7,6 +7,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { SignJWT } from "jose";
 import { SCHEMA_SQL } from "../src/lib/schema";
+import { vilniusDateString } from "../src/lib/timezone";
 
 test("authenticated upload, history and undo against the production server", { timeout: 120_000 }, async (t) => {
   const directory = mkdtempSync(path.join(tmpdir(), "homework-api-"));
@@ -18,6 +19,13 @@ test("authenticated upload, history and undo against the production server", { t
     INSERT INTO users (id, google_sub, email, name, role) VALUES ('kid', 'kid', 'kid@example.test', 'Vaikas', 'kid');
     INSERT INTO homework_items (id, source_id, subject, description, due_date) VALUES ('overdue', 'overdue', 'Matematika', 'Trys puslapiai', '2020-01-01');
   `);
+  const today = vilniusDateString();
+  const insertRemark = db.prepare(`
+    INSERT INTO remark_items (id, kind, occurred_at, subject, teacher, body, announcement_day)
+    VALUES (?, ?, ?, 'Dailė', 'Mokytoja', 'Pavyzdys', ?)
+  `);
+  insertRemark.run("old", "praise", "2020-01-01 14:00:00", null);
+  insertRemark.run("new", "concern", `${today} 14:00:00`, today);
   db.close();
   const secret = "integration-test-session-secret-123456789";
   async function cookie(role: string) {
@@ -67,6 +75,34 @@ test("authenticated upload, history and undo against the production server", { t
     }
     return form;
   }
+  await t.test("remarks are private and announcements and read state are per user", async () => {
+    const post = { method: "POST" };
+    const announce = "/api/remarks/new/announce";
+    assert.equal((await request("/api/remarks")).status, 401);
+    assert.equal((await request(announce, undefined, post)).status, 401);
+    assert.deepEqual(await (await request("/api/remarks/old/announce", parent, post)).json(), { claimed: false });
+    const initial = await (await request("/api/remarks", parent)).json();
+    assert.equal(initial.unreadCount, 2);
+    assert.equal(initial.mood, "concern");
+    assert.equal(initial.announcement.id, "new");
+    assert.equal((await (await request("/api/remarks", kid)).json()).mood, "concern");
+
+    const claims = await Promise.all([request(announce, parent, post), request(announce, parent, post)]);
+    const results = await Promise.all(claims.map((response) => response.json()));
+    assert.deepEqual(results.map((result) => result.claimed).sort(), [false, true]);
+    assert.deepEqual(await (await request(announce, kid, post)).json(), { claimed: true });
+
+    assert.equal((await request("/api/remarks/new/read", parent, post)).status, 200);
+    assert.equal((await request("/api/remarks/missing/read", parent, post)).status, 404);
+    const parentView = await (await request("/api/remarks", parent)).json();
+    assert.equal(parentView.unreadCount, 1);
+    assert.equal(parentView.items[0].read, true);
+    assert.equal(parentView.announcement, null);
+    assert.equal(parentView.mood, "concern");
+    const kidView = await (await request("/api/remarks", kid)).json();
+    assert.equal(kidView.unreadCount, 2);
+    assert.equal(kidView.mood, null);
+  });
   await t.test("tutor requires a child session and validates requests", async () => {
     const options = (body: unknown) => ({ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     const valid = { subject: "math", question: "Kas yra trupmena?", history: [] };

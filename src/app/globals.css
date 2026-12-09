@@ -169,3 +169,155 @@ body {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* The whole notebook takes on the mood of today's school update. */
+:root[data-remark-mood="praise"] {
+  --color-paper: #fff0bf;
+  --color-sheet: #fffbee;
+  --color-rule: #e4c975;
+  --color-ink-soft: #645233;
+  --color-ink-faint: #776342;
+  --color-leaf: #318445;
+  --color-leaf-deep: #256738;
+}
+
+:root[data-remark-mood="concern"] {
+  --color-paper: #d3d4d7;
+  --color-sheet: #e7e7e9;
+  --color-rule: #b7b7bf;
+  --color-ink-soft: #555560;
+  --color-ink-faint: #5d5d69;
+  --color-pen: #a43832;
+  --color-pen-deep: #8e2d29;
+}
+
+:root[data-remark-mood] .btn-outline {
+  background: color-mix(in oklab, var(--color-sheet) 75%, #fffdf8);
+}
+
+.remark-card:focus {
+  outline: 2px solid var(--color-pen);
+  outline-offset: 3px;
+  scroll-margin-block: 1.25rem;
+}
+
+.remark-card[data-kind="praise"] { --remark-accent: var(--color-leaf-deep); }
+.remark-card[data-kind="concern"] { --remark-accent: var(--color-pen-deep); }
+.remark-card[data-kind="info"] { --remark-accent: #805410; }
+.remark-card::before { background: var(--remark-accent, var(--color-rule)); }
+.remark-kind { color: var(--remark-accent, var(--color-ink-soft)); }
+
+html[data-remark-splash] { overflow: hidden; }
+
+.remark-splash {
+  --splash-ink: #fff1df;
+  --splash-accent: #ffb6a7;
+  --splash-paper: #351f26;
+  position: fixed;
+  inset: 0;
+  width: min(100% - 2rem, 29rem);
+  max-height: calc(100dvh - 2rem);
+  margin: auto;
+  overflow: auto;
+  background: transparent;
+  color: var(--splash-ink);
+  text-align: center;
+}
+
+.remark-splash[data-kind="praise"] {
+  --splash-ink: #2b4827;
+  --splash-accent: #2b6838;
+  --splash-paper: #ffedb9;
+}
+
+.remark-splash::backdrop {
+  background: radial-gradient(ellipse at center, #351f26ed 14%, #21191fee 100%);
+}
+
+.remark-splash[data-kind="praise"]::backdrop {
+  background: radial-gradient(ellipse at center, #fff5d5 18%, #d29d4ddc 100%);
+}
+
+.remark-splash-content { padding: 1.25rem 0.5rem; }
+
+.remark-splash-label {
+  font: 800 0.78rem var(--font-sans);
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+}
+
+.remark-stamp {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  margin: 0.7rem 0 1.35rem;
+  padding: 0.2em 0.2em 0.26em;
+  border: 0.055em solid currentColor;
+  border-radius: 0.075em 0.11em 0.095em 0.08em;
+  box-shadow: inset 0 0 0 0.05em var(--splash-paper);
+  color: var(--splash-accent);
+  font: 900 clamp(2.2rem, 10.1vw, 4.25rem)/1.04 var(--font-display);
+  letter-spacing: -0.07em;
+  text-transform: uppercase;
+  transform: rotate(-5deg);
+}
+
+.remark-sparkle {
+  position: absolute;
+  top: -0.48em;
+  right: -0.31em;
+  width: 0.66em;
+  height: 0.66em;
+  color: #825018;
+}
+
+.remark-splash-open {
+  background: var(--splash-accent);
+  color: var(--splash-paper);
+}
+
+.remark-splash-later { color: inherit; }
+
+.remark-splash :focus-visible { outline-color: var(--splash-accent); }
+
+@media (prefers-reduced-motion: no-preference) {
+  html[data-remark-splash="concern"] .app-frame {
+    animation: remark-impact 440ms ease-out both;
+  }
+
+  .remark-splash::backdrop {
+    animation: remark-darken 500ms ease-out both;
+  }
+
+  .remark-splash[data-kind="concern"]::backdrop {
+    animation-delay: 80ms;
+  }
+
+  .remark-splash-label,
+  .remark-splash-details {
+    animation: fade-in 230ms 560ms ease-out both;
+  }
+
+  .remark-stamp {
+    animation: remark-stamp-land 340ms 270ms var(--ease-out-expo) both;
+  }
+}
+
+@keyframes remark-impact {
+  0% { transform: none; filter: none; }
+  20% { transform: translate(-5px, 2px); }
+  36% { transform: translate(4px, -1px); }
+  53% { transform: translate(-2px, 1px); }
+  73% { transform: translate(1px, 0); }
+  100% { transform: none; filter: grayscale(1) brightness(0.52) blur(2px); }
+}
+
+@keyframes remark-darken {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes remark-stamp-land {
+  from { opacity: 0; transform: scale(1.16) rotate(-8deg); }
+  to { opacity: 1; transform: scale(1) rotate(-5deg); }
+}
