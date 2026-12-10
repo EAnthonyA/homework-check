@@ -1039,6 +1039,76 @@ test("the saved photo checklist needs two readings even when the primary is all-
   assert.equal(agreement.checklist.exercises[0].status, "correct");
 });
 
+test("word coloring checks each numbered sentence and compares marks on every printed word", async (t) => {
+  const { evaluateHomeworkChecklist } = await import("../src/lib/ai");
+  const { buildPhotoChecklist, editChecklist, mergePhotoChecklist } = await import("../src/lib/homework-checklist");
+  const description = "Atlikti 3 užduotį p.82";
+  const instruction = "Perskaitykite sakinius, skirtingomis spalvomis pažymėkite daiktavardžius, veiksmažodžius ir būdvardžius.";
+  const sentences = [
+    "Tėčio automobilis stovi kieme.",
+    "Mažas katinėlis bėga per purų sniegą.",
+    "Mergaitė stato smėlio pilį.",
+    "Vasarą keliausime prie jūros.",
+    "Vaikai valgė gardžius sumuštinius.",
+  ];
+  const legend = [
+    { color: "geltona", label: "daiktavardžius" },
+    { color: "oranžinė", label: "veiksmažodžius" },
+    { color: "žalia", label: "būdvardžius" },
+  ];
+  let grouped = false;
+  process.env.GEMINI_API_KEY = "test-key";
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    const verifier = url.includes("gemini-3.1-pro-preview");
+    const marks = [
+      [verifier ? "nepažymėta" : "geltona", "geltona", "oranžinė", "geltona"],
+      ["žalia", "geltona", "oranžinė", "žalia", "žalia", "geltona"],
+      ["geltona", "oranžinė", "geltona", "geltona"],
+      ["geltona", "oranžinė", "nepažymėta"],
+      ["geltona", "oranžinė", "žalia", "geltona"],
+    ];
+    const checks: Record<string, unknown>[] = sentences.map((sentence, index) => ({
+      part: verifier ? `p. 82, 3 užd. ${index + 1} sakinys` : `3.${index + 1}`,
+      questionRead: `${instruction} ${sentence}`,
+      verdict: index === 1 ? "incorrect" : "correct",
+      wordColoring: { sentence, legend: verifier ? [...legend].reverse() : legend,
+        marks: marks[index], review: index === 1 ? [4] : [] },
+    }));
+    if (verifier && grouped) {
+      checks.splice(0, checks.length, { part: "p. 82, 3", questionRead: instruction, answerRead: "Pažymėti žodžiai.", verdict: "correct" });
+    }
+
+    return geminiResponse({ done: true, correct: false, canVerifyCorrectness: true,
+      debug: { checks, assignedParts: checks.map(check => check.part) } });
+  });
+
+  const input = { ...gradingInput, description, details: null };
+  const { checklist } = await evaluateHomeworkChecklist(input, "word-coloring");
+  const ids = sentences.map((_, index) => `p-82-3-${index + 1}`);
+  assert.deepEqual(checklist.exercises.map(exercise => exercise.id), ids);
+  assert.deepEqual(checklist.exercises.map(exercise => exercise.status),
+    ["needs_input", "incorrect", "correct", "needs_input", "correct"]);
+  assert.ok(checklist.exercises.every(exercise => exercise.wordColoring && exercise.questionConfirmed));
+  assert.deepEqual(checklist.exercises[0].coloring?.marks, [null, "geltona", "oranžinė", "geltona"]);
+  assert.deepEqual(checklist.exercises[3].coloring?.marks, [null, null, null, null]);
+  assert.equal(checklist.exercises[4].coloring?.sentence, sentences[4]);
+  assert.match(checklist.exercises[1].hint, /„per“/);
+  assert.match(checklist.exercises[1].question, /Spalvų reikšmės – geltona – daiktavardžius/);
+  assert.match(checklist.exercises[0].hint, /neaiškiai matyti.*„Tėčio“/);
+
+  const old = editChecklist(buildPhotoChecklist(description, null, null), [], [], true)!;
+  const refined = mergePhotoChecklist(old, checklist, description);
+  assert.deepEqual(refined.exercises.map(exercise => exercise.id), ids);
+  assert.equal(refined.scope, "child");
+
+  grouped = true;
+  const fallback = await evaluateHomeworkChecklist(input, "word-coloring-grouped");
+  assert.deepEqual(fallback.checklist.exercises.map(exercise => exercise.id), ids);
+  assert.ok(fallback.checklist.exercises.every(exercise => exercise.status === "needs_input"));
+  assert.ok(fallback.checklist.exercises.every(exercise => !exercise.coloring));
+  assert.equal(fallback.checklist.scope, "unconfirmed");
+});
+
 test("photo checklist keeps page-specific exercises and protects missing school pages", async () => {
   const { buildPhotoChecklist, checklistComplete, editChecklist } = await import("../src/lib/homework-checklist");
   const buildReading = (model: string, labels: string[]) => ({
@@ -1064,6 +1134,59 @@ test("photo checklist keeps page-specific exercises and protects missing school 
   assert.equal(expanded.scope, "child");
   assert.deepEqual(expanded.exercises.map(exercise => exercise.id), ["p-21-33-b", "p-22-33-b", "p-23", "p-23-50"]);
   assert.equal(checklistComplete(expanded), false);
+});
+
+test("a numbered worksheet keeps the school scope and a single level of rows across photo attempts", async () => {
+  const { buildPhotoChecklist, checklistComplete, editChecklist, mergePhotoChecklist, repairPhotoChecklist } =
+    await import("../src/lib/homework-checklist");
+  const note = "Mokinio veiklos sąsiuvinyje atlikti 3,4,5 užduotis p.82";
+  const evidence = (model: string, parts: string[]) => ({
+    model,
+    rawResponse: "",
+    notes: [],
+    taskTextVisibility: "clear" as const,
+    handwritingLegibility: "clear" as const,
+    assignedParts: parts,
+    checks: parts.map(part => ({
+      part, verdict: "correct" as const, answerRead: "garsiai",
+      questionRead: "Įrašykite tinkamą žodį. Vaikai _____ (kaip?) juokiasi koridoriuje.", reason: "",
+    })),
+  });
+  const split = evidence("primary", ["3", "4.1", "4.2", "4.3", "4.4", "5. Kaitomųjų kalbos dalių skaičius"]);
+  const whole = evidence("verifier", ["p. 82, 3", "p. 82, 4", "p. 82, 5"]);
+  const mismatch = buildPhotoChecklist(note, split, whole);
+  assert.deepEqual(mismatch.exercises.map(({ id, status, required }) => [id, status, required]), [
+    ["p-82-3", "correct", true], ["p-82-4", "needs_input", true], ["p-82-5", "needs_input", true],
+  ]);
+  assert.equal(checklistComplete(mismatch), false);
+  assert.equal(editChecklist(mismatch, ["4.1"], [], false), null);
+
+  const expected = ["p-82-3", "p-82-4-1", "p-82-4-2", "p-82-4-3", "p-82-4-4", "p-82-5"];
+  const parts = ["3", "4.1", "4.2", "4.3", "4.4", "5"];
+  const agreed = buildPhotoChecklist("Atlik p. 82, 3–5.", evidence("primary", parts),
+    evidence("verifier", parts.map(part => "p. 82, " + part)));
+  assert.deepEqual(agreed.exercises.map(exercise => exercise.id), expected);
+  assert.equal(checklistComplete(agreed), true);
+  assert.deepEqual(mergePhotoChecklist(mismatch, agreed, note).exercises.map(exercise => exercise.id), expected);
+  assert.deepEqual(mergePhotoChecklist(agreed, mismatch, note).exercises.map(exercise => exercise.id), expected);
+  const groupedError = { ...mismatch, exercises: mismatch.exercises.map(exercise => exercise.id === "p-82-4"
+    ? { ...exercise, status: "incorrect" as const, checkedBy: "photos" as const }
+    : exercise) };
+  const conflicting = mergePhotoChecklist(agreed, groupedError, note);
+  assert.equal(checklistComplete(conflicting), false);
+  assert.ok(conflicting.exercises.filter(exercise => exercise.id.startsWith("p-82-4-"))
+    .every(exercise => exercise.status === "needs_input"));
+
+  const missing = buildPhotoChecklist(note, whole, evidence("verifier", ["p. 82, 3", "p. 82, 4", "p. 83, 5"]));
+  assert.equal(missing.exercises.find(exercise => exercise.id === "p-82-5")?.status, "needs_input");
+  assert.equal(checklistComplete(missing), false);
+
+  const legacy = buildPhotoChecklist("", split, whole);
+  assert.ok(legacy.exercises.length > 3);
+  assert.deepEqual(repairPhotoChecklist(legacy, note).exercises.map(exercise => exercise.id), [
+    "p-82-3", "p-82-4", "p-82-5",
+  ]);
+  assert.equal(repairPhotoChecklist({ ...legacy, version: 1 }, note).exercises.length, legacy.exercises.length);
 });
 
 test("photo checklist recovers shared text only from a matching sibling on the same page", async () => {

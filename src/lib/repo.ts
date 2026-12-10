@@ -6,7 +6,8 @@ import type { StatementSync } from "node:sqlite";
 import { getDb } from "./db";
 import { MAX_PHOTOS } from "./upload-rules";
 import type { Remark, RemarksResponse } from "./remarks";
-import { checklistComplete, mergePhotoChecklist, type HomeworkChecklist, type TextCheckInput, type TextCheckResult } from "./homework-checklist";
+import { checklistComplete, mergePhotoChecklist, repairPhotoChecklist, type HomeworkChecklist, type TextCheckInput, type TextCheckResult } from "./homework-checklist";
+import type { WordMark } from "./coloring-task";
 
 export type Role = "parent" | "kid";
 
@@ -735,7 +736,8 @@ function replacementChecklist(
   const previousSubmission = getSubmission(input.userId, input.homeworkId);
   const previous = previousSubmission && getChecklist(previousSubmission);
   if (!previous || previous.assignment !== assignmentText(homework)) return photoChecklist;
-  return photoChecklist ? mergePhotoChecklist(previous.checklist, photoChecklist) : previous.checklist;
+  const schoolText = [homework.description, homework.details].join("\n");
+  return photoChecklist ? mergePhotoChecklist(previous.checklist, photoChecklist, schoolText) : previous.checklist;
 }
 
 // Commit the evidence and its completion decision together, only if no parent
@@ -911,7 +913,11 @@ export function getChecklist(submission: ChecklistSubmission) {
   const row = stmt("SELECT assignment, checklist FROM homework_checklists WHERE submission_id = ? AND revision = ?")
     .get(submission.id, submission.revision) as { assignment: string; checklist: string } | undefined;
 
-  return row ? { assignment: row.assignment, checklist: JSON.parse(row.checklist) as HomeworkChecklist } : null;
+  if (!row) return null;
+
+  const checklist = JSON.parse(row.checklist) as HomeworkChecklist;
+  const [, description, details] = JSON.parse(row.assignment) as [string, string, string | null];
+  return { assignment: row.assignment, checklist: repairPhotoChecklist(checklist, [description, details].join("\n")) };
 }
 
 function saveChecklist(submission: ChecklistSubmission, homework: HomeworkRow, checklist: HomeworkChecklist) {
@@ -1001,6 +1007,7 @@ export function currentTextCheck(submission: ChecklistSubmission, version: numbe
 
 export interface TypedAnswer extends TextCheckInput {
   corrected: boolean;
+  marks?: WordMark[];
 }
 
 export function claimTextCheck(state: ChecklistMutation, requestId: string, request: string, inputs: TypedAnswer[], deadline: number) {
@@ -1019,6 +1026,7 @@ export function claimTextCheck(state: ChecklistMutation, requestId: string, requ
       return {
         ...exercise,
         answer: input.answer,
+        coloring: exercise.coloring && input.marks ? { ...exercise.coloring, marks: input.marks } : exercise.coloring,
         proposedQuestion: input.corrected ? input.question : undefined,
         status: "error" as const,
         checkedBy: null,
