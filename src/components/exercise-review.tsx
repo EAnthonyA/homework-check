@@ -5,11 +5,13 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ArrowDown, Pencil, Plus, X } from "lucide-react";
 import { MAX_EXERCISE_ANSWER, MAX_EXERCISE_QUESTION, MAX_TEXT_CHECKS, type CheckedPart, type ChecklistExercise, type ChecklistView } from "@/lib/homework-checklist";
 import { printedChoices } from "@/lib/exercise-progress";
+import type { ColoringTask, WordMark } from "@/lib/coloring-task";
 import { ChecklistProgress, ExerciseStatus } from "./checklist-progress";
+import { ColoringExercise, type ColoringExerciseItem } from "./coloring-exercise";
 
 type Changes = { added: string[]; removed: string[]; confirm: boolean };
-type Draft = { answer?: string; question?: string; editing?: boolean };
-type Retry = { id: string; answer: string; questionOverride?: string };
+type Draft = { answer?: string; question?: string; editing?: boolean; marks?: ColoringTask["marks"] };
+type Retry = { id: string; answer: string; questionOverride?: string } | { id: string; marks: WordMark[] };
 type MutationResult = { completed: boolean; parts?: CheckedPart[] };
 
 function currentQuestion(exercise: ChecklistExercise, draft: Draft) {
@@ -20,7 +22,17 @@ function questionNeedsInput(exercise: ChecklistExercise) {
   return Boolean(exercise.proposedQuestion) || (!exercise.questionCorrection && !exercise.questionConfirmed);
 }
 
-function toRetry(exercise: ChecklistExercise, draft: Draft): Retry {
+function isColoringExercise(exercise: ChecklistExercise): exercise is ColoringExerciseItem {
+  return Boolean(exercise.coloring && exercise.questionConfirmed && !exercise.questionCorrection && !exercise.proposedQuestion);
+}
+
+function toRetry(exercise: ChecklistExercise, draft: Draft): Retry | null {
+  if (isColoringExercise(exercise)) {
+    const marks = draft.marks ?? exercise.coloring.marks;
+    const confirmed = marks.filter(mark => mark !== null);
+    return confirmed.length === marks.length ? { id: exercise.id, marks: confirmed } : null;
+  }
+
   const question = currentQuestion(exercise, draft).trim();
   const override = draft.editing || questionNeedsInput(exercise);
 
@@ -56,6 +68,11 @@ function ExerciseFields({ exercise, draft, change, fieldId }: {
           {exercise.question || exercise.questionCorrection
             ? "Patikrink ir, jei reikia, pataisyk sąlygą"
             : "Įrašyk visą užduoties sąlygą"}
+          {exercise.wordColoring && (
+            <span className="mt-1 block font-normal text-ink-soft">
+              Sąlygoje nurodyk, ką reiškia kiekviena spalva.
+            </span>
+          )}
           <textarea className="field-sizing-content rounded-lg border border-rule bg-sheet px-3 py-2 mt-1.5 min-h-24 max-h-64 w-full text-base font-normal" value={question} required
             maxLength={MAX_EXERCISE_QUESTION} onChange={event => change({ question: event.target.value })} />
         </label>
@@ -78,6 +95,11 @@ function ExerciseFields({ exercise, draft, change, fieldId }: {
         )}
         <label className="mt-2 block text-sm font-semibold text-ink">
           Tavo atsakymas
+          {exercise.wordColoring && (
+            <span className="mt-1 block font-normal text-ink-soft">
+              Parašyk, kuriuos šio sakinio žodžius pažymėjai kiekviena spalva.
+            </span>
+          )}
           <textarea
             name="answer"
             aria-describedby={exercise.hint ? fieldId + "-hint" : undefined}
@@ -132,6 +154,67 @@ function ExerciseRow({ exercise, selected, checking, atLimit, toggle, draft, cha
         </a>
       )}
     </li>
+  );
+}
+
+type ReviewGroup =
+  | { kind: "exercise"; exercise: ChecklistExercise }
+  | { kind: "coloring"; name: string; key: string; exercises: ColoringExerciseItem[] };
+
+function reviewGroups(exercises: ChecklistExercise[]) {
+  const groups: ReviewGroup[] = [];
+  for (const exercise of exercises) {
+    if (!isColoringExercise(exercise)) {
+      groups.push({ kind: "exercise", exercise });
+      continue;
+    }
+
+    const name = exercise.name.replace(/(\d)\.\d+$/u, "$1");
+    const key = name + JSON.stringify(exercise.coloring.legend);
+    const previous = groups.at(-1);
+    if (previous?.kind === "coloring" && previous.key === key) {
+      previous.exercises.push(exercise);
+    } else {
+      groups.push({ kind: "coloring", name, key, exercises: [exercise] });
+    }
+  }
+  return groups;
+}
+
+function ExerciseRows({ exercises, selected, checking, drafts, fieldPrefix, toggle, change, color }: {
+  exercises: ChecklistExercise[];
+  selected: ChecklistExercise[];
+  checking: string[];
+  drafts: Record<string, Draft>;
+  fieldPrefix: string;
+  toggle: (id: string) => void;
+  change: (id: string, draft: Draft) => void;
+  color: (id: string, marks: ColoringTask["marks"]) => void;
+}) {
+  const selectedIds = new Set(selected.map(exercise => exercise.id));
+  const atLimit = selected.length >= MAX_TEXT_CHECKS;
+  const next = new Map(selected.map((exercise, index) => [exercise.id, selected[index + 1]]));
+
+  return (
+    <ol className="divide-y divide-rule">
+      {reviewGroups(exercises).map(group => {
+        if (group.kind === "coloring") {
+          const sentences = group.exercises.map(exercise => ({
+            exercise,
+            marks: drafts[exercise.id]?.marks ?? exercise.coloring.marks,
+            checking: checking.includes(exercise.id),
+            disabled: atLimit && !selectedIds.has(exercise.id),
+          }));
+          return <ColoringExercise key={group.exercises[0].id} name={group.name} sentences={sentences} change={color} fieldPrefix={fieldPrefix} />;
+        }
+
+        const { exercise } = group;
+        return <ExerciseRow key={exercise.id} fieldPrefix={fieldPrefix} next={next.get(exercise.id)} exercise={exercise}
+          selected={selectedIds.has(exercise.id)} checking={checking.includes(exercise.id)} atLimit={atLimit}
+          toggle={() => toggle(exercise.id)} draft={drafts[exercise.id] ?? {}}
+          change={draft => change(exercise.id, draft)} />;
+      })}
+    </ol>
   );
 }
 
@@ -261,7 +344,9 @@ export function ExerciseReview({ homeworkId, revision, checklist, schoolNote, he
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const queryClient = useQueryClient();
   const selected = checklist.exercises.filter(exercise => exercise.status !== "correct" && selectedIds.includes(exercise.id));
-  const nextSelected = new Map(selected.map((exercise, index) => [exercise.id, selected[index + 1]]));
+  const retries = selected.map(exercise => toRetry(exercise, drafts[exercise.id] ?? {}));
+  const incompleteColoring = retries.includes(null);
+  const coloringSelected = selected.some(isColoringExercise);
   const pendingParts = checklist.checking;
 
   async function settled(result?: MutationResult) {
@@ -289,10 +374,18 @@ export function ExerciseReview({ homeworkId, revision, checklist, schoolNote, he
 
   function retry(event: FormEvent) {
     event.preventDefault();
-    const exercises = selected.map(exercise => toRetry(exercise, drafts[exercise.id] ?? {}));
-    if (!exercises.length || pending) return;
+    if (!retries.length || pending || incompleteColoring) return;
 
-    mutation.mutate({ method: "POST", data: { requestId: crypto.randomUUID(), exercises } });
+    mutation.mutate({ method: "POST", data: { requestId: crypto.randomUUID(), exercises: retries } });
+  }
+
+  function changeDraft(id: string, draft: Draft) {
+    setDrafts(current => ({ ...current, [id]: { ...current[id], ...draft } }));
+  }
+
+  function changeColoring(id: string, marks: ColoringTask["marks"]) {
+    changeDraft(id, { marks });
+    if (!selectedIds.includes(id)) toggle(id);
   }
 
   function edit(changes: Changes, onSaved?: () => void) {
@@ -314,18 +407,16 @@ export function ExerciseReview({ homeworkId, revision, checklist, schoolNote, he
       <form onSubmit={retry}>
         <fieldset disabled={pending} className="min-w-0">
           <legend className="sr-only">Pasirink dalis, kurias nori patikrinti</legend>
-          <ol className="divide-y divide-rule">
-            {checklist.exercises.map(exercise => (
-              <ExerciseRow fieldPrefix={fieldPrefix} next={nextSelected.get(exercise.id)} key={exercise.id} exercise={exercise} checking={pendingParts.includes(exercise.id)} atLimit={atLimit}
-                selected={selected.some(item => item.id === exercise.id)} toggle={() => toggle(exercise.id)} draft={drafts[exercise.id] ?? {}}
-                change={draft => setDrafts(current => ({ ...current, [exercise.id]: { ...current[exercise.id], ...draft } }))} />
-            ))}
-          </ol>
+          <ExerciseRows exercises={checklist.exercises} selected={selected} checking={pendingParts} drafts={drafts}
+            fieldPrefix={fieldPrefix} toggle={toggle} change={changeDraft} color={changeColoring} />
           {atLimit && <p className="mb-2 text-xs text-ink-soft">Vienu metu galima patikrinti iki {MAX_TEXT_CHECKS} dalių.</p>}
           {selected.length > 0 && (
-            <button type="submit" className="btn btn-primary w-full">
-              {pending ? "Tikrinama…" : selected.length === 1 ? "Patikrinti šią dalį" : `Patikrinti pasirinktas dalis (${selected.length})`}
-            </button>
+            <div className={coloringSelected ? "sticky bottom-2 z-10 rounded-card border border-rule bg-sheet p-2" : undefined}>
+              <button type="submit" className="btn btn-primary w-full" disabled={incompleteColoring}>
+                {pending ? "Tikrinama…" : selected.length === 1 ? "Patikrinti šią dalį" : `Patikrinti pasirinktas dalis (${selected.length})`}
+              </button>
+              {incompleteColoring && <p className="mt-2 text-sm text-ink-soft">Patikslink visus neaiškiai pažymėtus pasirinkto sakinio žodžius.</p>}
+            </div>
           )}
         </fieldset>
       </form>

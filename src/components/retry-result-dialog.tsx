@@ -21,7 +21,8 @@ function returnToExercise(result: RetryResult, part?: CheckedPart) {
   const card = document.querySelector<HTMLElement>(`[data-homework="${CSS.escape(result.homeworkId)}"]`);
   const row = part && card?.querySelector(`[data-exercise="${CSS.escape(part.id)}"]`);
   const field = part?.status === "needs_input" ? "textarea" : 'textarea[name="answer"]';
-  const target = row?.querySelector<HTMLElement>(field) ?? card ?? document.getElementById("kid-homework-title");
+  const target = row?.querySelector<HTMLElement>(field) ?? row?.querySelector<HTMLElement>("[aria-pressed]")
+    ?? card ?? document.getElementById("kid-homework-title");
   target?.focus({ preventScroll: true });
   target?.scrollIntoView({ block: "center" });
 }

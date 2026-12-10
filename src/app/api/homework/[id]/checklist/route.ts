@@ -3,8 +3,9 @@ import { evaluateTypedExercises, isAiConfigured } from "@/lib/ai";
 import { getSession } from "@/lib/auth";
 import { MAX_EXERCISES, RETRY_BUDGET_MS } from "@/lib/exercise-progress";
 import {
-  type CheckedPart, editChecklist, isNumericSubpartFragment, MAX_EXERCISE_ANSWER, MAX_EXERCISE_QUESTION, MAX_TEXT_CHECKS,
+  type CheckedPart, type ChecklistExercise, editChecklist, isNumericSubpartFragment, MAX_EXERCISE_ANSWER, MAX_EXERCISE_QUESTION, MAX_TEXT_CHECKS,
 } from "@/lib/homework-checklist";
+import { formatColoringAnswer, WORD_MARKS, type WordMark } from "@/lib/coloring-task";
 import {
   claimTextCheck, commitChecklistEdit, decideChecklistRemoval, finishTextCheck, getChecklist,
   getHomeworkById, getSubmission, getTextCheck, type ChecklistMutation, type TypedAnswer,
@@ -26,14 +27,12 @@ const editRequest = revision.extend({
   confirm: z.boolean(),
 });
 
-const retryRequest = revision.extend({
-  requestId: z.uuid(),
-  exercises: z.array(z.object({
-    id: text(120),
-    answer: text(MAX_EXERCISE_ANSWER),
-    questionOverride: text(MAX_EXERCISE_QUESTION).optional(),
-  })).min(1).max(MAX_TEXT_CHECKS),
-});
+const retryPart = z.union([
+  z.object({ id: text(120), marks: z.array(z.enum(WORD_MARKS)).min(1).max(100) }),
+  z.object({ id: text(120), answer: text(MAX_EXERCISE_ANSWER), questionOverride: text(MAX_EXERCISE_QUESTION).optional() }),
+]);
+
+const retryRequest = revision.extend({ requestId: z.uuid(), exercises: z.array(retryPart).min(1).max(MAX_TEXT_CHECKS) });
 
 type RetryRequest = z.infer<typeof retryRequest>;
 type Context = RouteContext<"/api/homework/[id]/checklist">;
@@ -73,6 +72,7 @@ function getState(current: Exclude<Awaited<ReturnType<typeof currentSubmission>>
   // Keep view-only presence and pending fields out of persisted data.
   return { ...current, checklist: {
     version: checklist.version, scope: checklist.scope, exercises: checklist.exercises,
+    numberedLayout: checklist.numberedLayout,
   } };
 }
 
@@ -124,24 +124,42 @@ function typedAnswers(state: ChecklistMutation, exercises: RetryRequest["exercis
   const answered = new Set<string>();
   const inputs: TypedAnswer[] = [];
 
-  for (const { id, answer, questionOverride } of exercises) {
-    const exercise = state.checklist.exercises.find(item => item.id === id);
-    if (!exercise || exercise.status === "correct" || answered.has(id)) return null;
+  for (const input of exercises) {
+    const exercise = state.checklist.exercises.find(item => item.id === input.id);
+    if (!exercise || exercise.status === "correct" || answered.has(input.id)) return null;
 
-    const original = exercise.question;
-    if (isNumericSubpartFragment(id, original)) {
-      return error("Nematyti visos šios dalies sąlygos. Pateik nuotrauką, kurioje matosi ir bendra užduoties sąlyga.");
-    }
-
-    const question = questionOverride ?? exercise.questionCorrection ?? (exercise.questionConfirmed ? original : "");
-    if (!question) return null;
-
-    answered.add(id);
-    const corrected = question !== original;
-    inputs.push({ id, question, answer, corrected, ...(corrected && { originalQuestion: original }) });
+    const answer = "marks" in input ? coloringAnswer(exercise, input.marks) : textAnswer(exercise, input);
+    if (!answer || answer instanceof Response) return answer;
+    answered.add(input.id);
+    inputs.push(answer);
   }
 
   return inputs;
+}
+
+function coloringAnswer(exercise: ChecklistExercise, marks: WordMark[]): TypedAnswer | Response {
+  const { coloring, question, id } = exercise;
+  if (!coloring || !exercise.questionConfirmed || exercise.questionCorrection || exercise.proposedQuestion
+    || marks.length !== coloring.marks.length) {
+    return error("Peržiūrėk sakinį ir patikslink visų neaiškių žodžių žymėjimą.");
+  }
+
+  return { id, question, answer: formatColoringAnswer(coloring.sentence, marks), marks, corrected: false };
+}
+
+function textAnswer(exercise: ChecklistExercise, { id, answer, questionOverride }: {
+  id: string; answer: string; questionOverride?: string;
+}): TypedAnswer | Response | null {
+  const original = exercise.question;
+  if (isNumericSubpartFragment(id, original)) {
+    return error("Nematyti visos šios dalies sąlygos. Pateik nuotrauką, kurioje matosi ir bendra užduoties sąlyga.");
+  }
+
+  const question = questionOverride ?? exercise.questionCorrection ?? (exercise.questionConfirmed ? original : "");
+  if (!question) return null;
+
+  const corrected = question !== original;
+  return { id, question, answer, corrected, ...(corrected && { originalQuestion: original }) };
 }
 
 function repeatRequest(current: Exclude<Awaited<ReturnType<typeof currentSubmission>>, Response>, input: RetryRequest, encoded: string) {

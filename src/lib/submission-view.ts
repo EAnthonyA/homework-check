@@ -2,6 +2,7 @@ import { exerciseKey, questionReading, MAX_EXERCISES, parseInventory, reconcileE
 import { assignmentText, currentTextCheck, getChecklist, listExerciseRetries, type HomeworkRow, type RetryRecord, type SubmissionWithUser } from "./repo";
 import { sanitizeFreeText } from "./sanitize";
 import { buildPhotoChecklist, exerciseIdentity, withSharedQuestionContext, type ChecklistView } from "./homework-checklist";
+import { parseStoredColoring } from "./word-coloring";
 
 function parseFeedbackParts(value: string | null): string[] {
   if (!value) return [];
@@ -24,12 +25,18 @@ function parseAssessmentEvidence(value: unknown) {
   const checks = Array.isArray(debug.checks) ? debug.checks.flatMap((item) => {
     if (typeof item !== "object" || item === null) return [];
     const check = item as Record<string, unknown>;
+    const wordColoring = Array.isArray(check.wordColoring) ? check.wordColoring
+      .filter((word): word is string => typeof word === "string")
+      .slice(0, 100).map(word => sanitizeFreeText(word, 100)).filter(Boolean) : undefined;
+    const coloring = parseStoredColoring(check.coloring);
     return [{
       part: text(check.part, 100) || "numeris neįskaitomas",
       verdict: allowed(check.verdict, ["correct", "incorrect", "unverifiable"] as const, "unverifiable"),
       questionRead: text(check.questionRead, 2_000) || "neįskaitoma",
       answerRead: text(check.answerRead, 2_000) || "neįskaitoma",
       reason: text(check.reason) || "AI nepateikė priežasties.",
+      ...(wordColoring && { wordColoring }),
+      ...(coloring && { coloring }),
     }];
   }).slice(0, MAX_EXERCISES) : [];
   const notes = Array.isArray(debug.notes)
