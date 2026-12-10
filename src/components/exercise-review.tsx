@@ -203,9 +203,11 @@ function ExerciseRows({ exercises, selected, checking, drafts, fieldPrefix, togg
             exercise,
             marks: drafts[exercise.id]?.marks ?? exercise.coloring.marks,
             checking: checking.includes(exercise.id),
+            selected: selectedIds.has(exercise.id),
             disabled: atLimit && !selectedIds.has(exercise.id),
           }));
-          return <ColoringExercise key={group.exercises[0].id} name={group.name} sentences={sentences} change={color} fieldPrefix={fieldPrefix} />;
+          return <ColoringExercise key={group.exercises[0].id} name={group.name} sentences={sentences}
+            change={color} toggle={toggle} fieldPrefix={fieldPrefix} />;
         }
 
         const { exercise } = group;

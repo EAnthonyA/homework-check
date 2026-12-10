@@ -12,6 +12,7 @@ type Sentence = {
   exercise: ColoringExerciseItem;
   marks: ColoringTask["marks"];
   checking: boolean;
+  selected: boolean;
   disabled: boolean;
 };
 
@@ -118,10 +119,11 @@ function ColorPicker({ word, legend, selected, choose, close }: {
   );
 }
 
-export function ColoringExercise({ name, sentences, change, fieldPrefix }: {
+export function ColoringExercise({ name, sentences, change, toggle, fieldPrefix }: {
   name: string;
   sentences: Sentence[];
   change: (id: string, marks: ColoringTask["marks"]) => void;
+  toggle: (id: string) => void;
   fieldPrefix: string;
 }) {
   const [active, setActive] = useState<{ id: string; index: number } | null>(null);
@@ -155,14 +157,14 @@ export function ColoringExercise({ name, sentences, change, fieldPrefix }: {
           <ColoringSentence key={row.exercise.id} row={row} number={row.exercise.name.match(/\.(\d+)$/u)?.[1]}
             fieldId={fieldPrefix + row.exercise.id} active={active?.id === row.exercise.id ? active.index : undefined}
             onWord={(position, element) => { trigger.current = element; setActive({ id: row.exercise.id, index: position }); }}
-            choose={(position, mark) => select(row, position, mark)} close={close} />
+            choose={(position, mark) => select(row, position, mark)} close={close} toggle={() => toggle(row.exercise.id)} />
         ))}
       </ol>
     </li>
   );
 }
 
-function ColoringSentence({ row, number, fieldId, active, onWord, choose, close }: {
+function ColoringSentence({ row, number, fieldId, active, onWord, choose, close, toggle }: {
   row: Sentence;
   number?: string;
   fieldId: string;
@@ -170,6 +172,7 @@ function ColoringSentence({ row, number, fieldId, active, onWord, choose, close 
   onWord: (index: number, element: HTMLButtonElement) => void;
   choose: (index: number, mark: WordMark) => void;
   close: () => void;
+  toggle: () => void;
 }) {
   const { exercise } = row;
   const word = active === undefined ? undefined : coloringWords(exercise.coloring.sentence)[active]?.[0];
@@ -183,7 +186,16 @@ function ColoringSentence({ row, number, fieldId, active, onWord, choose, close 
           <ColorPicker key={active} word={word} legend={exercise.coloring.legend} selected={row.marks[active]}
             choose={mark => choose(active, mark)} close={close} />
         )}
-        <ExerciseStatus exercise={exercise} checking={row.checking} />
+        <div className="flex flex-wrap items-center justify-between gap-x-3">
+          <ExerciseStatus exercise={exercise} checking={row.checking} />
+          {exercise.status !== "correct" && (
+            <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 text-sm font-semibold text-ink">
+              <input type="checkbox" className="size-5 accent-pen-deep" checked={row.selected}
+                onChange={toggle} disabled={row.checking || row.disabled} />
+              Tikrinti<span className="sr-only"> · {exercise.name}</span>
+            </label>
+          )}
+        </div>
         {exercise.hint && <p className="mt-1 text-sm text-ink-soft">{exercise.hint}</p>}
       </div>
     </li>

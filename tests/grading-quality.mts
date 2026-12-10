@@ -9,6 +9,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { SignJWT } from "jose";
 import { SCHEMA_SQL } from "../src/lib/schema";
+import { MAX_TEXT_CHECKS } from "../src/lib/homework-checklist";
 
 const { chromium } = await import(process.env.HOMEWORK_PLAYWRIGHT_MODULE || "playwright");
 const directory = mkdtempSync(path.join(tmpdir(), "homework-quality-db-"));
@@ -75,6 +76,27 @@ function seedFragmentedChecklist() {
   }));
   db.prepare("INSERT INTO homework_checklists (submission_id, revision, assignment, checklist) VALUES ('divisibility', 1, ?, ?)")
     .run(JSON.stringify(["Matematika", note, null]), JSON.stringify({ version: 3, scope: "child", exercises }));
+  return note;
+}
+
+function seedColoringChecklist() {
+  const note = "Skirtingomis spalvomis pažymėk kalbos dalis.";
+  const legend = [{ color: "geltona", label: "daiktavardžius" }, { color: "oranžinė", label: "veiksmažodžius" }];
+  const exercises = Array.from({ length: MAX_TEXT_CHECKS + 1 }, (_, index) => {
+    const number = index + 1;
+    const sentence = index === 0 ? "Katė ilgai miega." : "Šuo loja.";
+    return {
+      id: `p-82-3-${number}`, name: `p. 82, 3.${number}`, page: 82, required: true,
+      status: "needs_input", question: `${note} ${sentence} Spalvų reikšmės – geltona – daiktavardžius, oranžinė – veiksmažodžius.`,
+      questionConfirmed: true, questionCorrection: null, answer: "", hint: "", checkedBy: null, wordColoring: true,
+      coloring: { sentence, legend, marks: index === 0 ? [null, null, "oranžinė"] : ["geltona", "oranžinė"] },
+    };
+  });
+  db.prepare("INSERT INTO homework_items (id, source_id, subject, description, due_date) VALUES ('coloring', 'coloring', 'Lietuvių kalba', ?, '2030-01-01')")
+    .run(note);
+  db.exec("INSERT INTO submissions (id, user_id, homework_id, image_path) VALUES ('coloring', 'kid', 'coloring', '/api/uploads/worksheet.png')");
+  db.prepare("INSERT INTO homework_checklists (submission_id, revision, assignment, checklist) VALUES ('coloring', 1, ?, ?)")
+    .run(JSON.stringify(["Lietuvių kalba", note, null]), JSON.stringify({ version: 0, scope: "photos", exercises }));
   return note;
 }
 
@@ -403,6 +425,54 @@ try {
   await page.screenshot({ path: path.join(screenshots, "shared-prompt-04.png") });
   assert.equal(db.prepare("SELECT done_source FROM homework_items WHERE id = 'divisibility'").get()?.done_source, "ai");
   console.log("PASS saved worksheet subpart uses its full shared prompt for typed grading and correction comparison");
+
+  const coloringNote = seedColoringChecklist();
+  await page.goto(base + "/kid");
+  const coloring = page.locator("article").filter({ hasText: coloringNote });
+  const sentence = (number: number) => coloring.locator(`[data-exercise="p-82-3-${number}"]`);
+  const selection = (number: number) => sentence(number).getByRole("checkbox");
+  const checkSelected = coloring.getByRole("button", { name: "Patikrinti šią dalį" });
+  await sentence(1).getByRole("button", { name: "Katė, spalva neaiški" }).click();
+  await sentence(1).getByRole("button", { name: "geltona" }).click();
+  assert.equal(await selection(1).isChecked(), true);
+  assert.equal(await checkSelected.isDisabled(), true);
+  await selection(1).scrollIntoViewIfNeeded();
+  await page.screenshot({ path: path.join(screenshots, "coloring-batch-01-edit-selected.png") });
+
+  for (let number = 2; number <= MAX_TEXT_CHECKS; number += 1) {
+    await selection(number).check();
+  }
+  assert.equal(await selection(MAX_TEXT_CHECKS + 1).isDisabled(), true);
+  assert.equal(await selection(1).isEnabled(), true);
+  await selection(1).uncheck();
+  assert.equal(await selection(MAX_TEXT_CHECKS + 1).isEnabled(), true);
+  for (let number = 3; number <= MAX_TEXT_CHECKS; number += 1) {
+    await selection(number).uncheck();
+  }
+
+  await sentence(1).getByRole("button", { name: "Katė, geltona" }).waitFor();
+  assert.equal(await checkSelected.isEnabled(), true);
+  await selection(1).scrollIntoViewIfNeeded();
+  await page.screenshot({ path: path.join(screenshots, "coloring-batch-02-edit-excluded.png") });
+  await checkSelected.click();
+  await feedback.getByRole("heading", { name: "Teisingai!" }).waitFor();
+  assert.deepEqual(textCalls.at(-1)?.map(input => input.id), ["p-82-3-2"]);
+  await feedback.getByRole("button", { name: "Tęsti" }).click();
+  await sentence(1).getByRole("button", { name: "Katė, geltona" }).waitFor();
+  await sentence(2).getByText("Atlikta", { exact: true }).waitFor();
+  await selection(1).check();
+  assert.equal(await checkSelected.isDisabled(), true);
+  await sentence(1).getByRole("button", { name: "ilgai, spalva neaiški" }).click();
+  await sentence(1).getByRole("button", { name: "Be spalvos" }).click();
+  await selection(1).scrollIntoViewIfNeeded();
+  await page.screenshot({ path: path.join(screenshots, "coloring-batch-03-resumed-edit.png") });
+  await checkSelected.click();
+  await feedback.getByRole("heading", { name: "Teisingai!" }).waitFor();
+  assert.deepEqual(textCalls.at(-1)?.map(({ id, answer }) => [id, answer]), [
+    ["p-82-3-1", "Katė = geltona | ilgai = nepažymėta | miega = oranžinė"],
+  ]);
+  await page.screenshot({ path: path.join(screenshots, "coloring-batch-04-sentence-checked.png") });
+  console.log("PASS coloring batches can exclude unfinished sentences, free a selection slot, and retain draft marks");
 } finally {
   if (browser) await browser.close();
   if (app) {
