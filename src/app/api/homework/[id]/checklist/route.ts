@@ -148,8 +148,7 @@ function retryAnswer(exercise: ChecklistExercise, input: RetryRequest["exercises
   const answer = textAnswer(exercise, { id, answer: blankAnswers.join(" | "), questionOverride });
   if (!answer || answer instanceof Response) return answer;
 
-  const original = exercise.questionCorrection ?? exercise.question;
-  if (exercise.wordColoring || [original, answer.question].some(question => blankSegments(question).length !== blankAnswers.length + 1)) {
+  if (exercise.wordColoring || blankSegments(answer.question).length !== blankAnswers.length + 1) {
     return error("Įrašyk po vieną atsakymą į kiekvieną sakinio tarpą.");
   }
 

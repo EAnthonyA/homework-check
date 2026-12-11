@@ -1114,24 +1114,29 @@ test("sentence blanks keep their positions and prefill only agreed handwriting",
   const { parseDebug } = await import("../src/lib/assessment-evidence");
   const question = "Suskliaustus veiksmažodžius parašykite tinkama forma. 1. Kol (užlipti) _____ laiptais, (nuskambėti) _____ skambutis.";
   const secondQuestion = "Suskliaustus veiksmažodžius parašykite tinkama forma. 2. Mes šiemet (atostogauti) _____ Nidoje.";
+  const thirdQuestion = "Suskliaustus veiksmažodžius parašykite tinkama forma. 3. Varnas varnui akies (nekirsti) _____.";
   process.env.GEMINI_API_KEY = "test-key";
   t.mock.method(globalThis, "fetch", async (url: string) => {
     const verifier = url.includes("gemini-3.1-pro-preview");
     return geminiResponse({ done: true, correct: true, canVerifyCorrectness: true, debug: {
-      assignedParts: ["p. 82, 8.1", "p. 82, 8.2"],
+      assignedParts: ["p. 82, 8.1", "p. 82, 8.2", "p. 82, 8.3"],
       checks: [
         { part: "p. 82, 8.1", questionRead: question, blankAnswers: ["užlipo", verifier ? null : "nuskamba"], verdict: "correct" },
         { part: "p. 82, 8.2", questionRead: secondQuestion, blankAnswers: verifier ? ["atostogausime", "extra"] : ["atostogausime"], verdict: "correct" },
+        { part: "p. 82, 8.3", questionRead: verifier ? thirdQuestion : thirdQuestion.replace(" _____", ""),
+          blankAnswers: ["nekirs"], verdict: "correct" },
       ],
     } });
   });
 
   const { checklist, evaluation } = await evaluateHomeworkChecklist({ ...gradingInput, description: "p. 82, 8" }, "fill-blanks");
-  assert.deepEqual(checklist.exercises.map(exercise => exercise.status), ["needs_input", "needs_input"]);
+  assert.deepEqual(checklist.exercises.map(exercise => exercise.status), ["needs_input", "needs_input", "needs_input"]);
   assert.equal(checklist.exercises[0].question, question);
   assert.equal(checklist.exercises[0].questionConfirmed, true);
   assert.deepEqual(checklist.exercises[0].blankAnswers, ["užlipo", null]);
-  assert.equal(checklist.exercises[1].blankAnswers, undefined);
+  assert.deepEqual(checklist.exercises[1].blankAnswers, [null]);
+  assert.equal(checklist.exercises[2].questionConfirmed, false);
+  assert.deepEqual(checklist.exercises[2].blankAnswers, []);
   assert.equal(evaluation?.correct, null);
   assert.deepEqual(parseDebug(JSON.stringify(evaluation?.debug))?.checks[0].blankAnswers, ["užlipo", "nuskamba"]);
 });

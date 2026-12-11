@@ -2,6 +2,7 @@ import type { HomeworkAssessmentEvidence } from "./ai";
 import { exerciseKey, MAX_EXERCISES, questionReading, reconcileExercises, sameInventory, type ExerciseResult } from "./exercise-progress";
 import { sanitizeFreeText } from "./sanitize";
 import type { ColoringTask } from "./coloring-task";
+import { blankSegments } from "./fill-blanks";
 
 export const MAX_TEXT_CHECKS = 10;
 export const MAX_EXERCISE_QUESTION = 2_000;
@@ -405,8 +406,18 @@ function photoExercise(label: string, results: Map<string, ExerciseResult>, read
     exercise.status = "error";
   }
 
-  const blankAnswers = agreedBlankAnswers(exercise, readingsForPart, readings);
+  const blankAnswers = photoBlankAnswers(exercise, readingsForPart, readings);
   return withColoringFeedback({ ...exercise, blankAnswers }, readingsForPart, status, readings);
+}
+
+function photoBlankAnswers(
+  exercise: ChecklistExercise,
+  checks: HomeworkAssessmentEvidence["checks"],
+  readings: HomeworkAssessmentEvidence[],
+) {
+  if (!checks.some(check => blankSegments(check.questionRead).length > 0)) return;
+
+  return agreedBlankAnswers(exercise, checks, readings) ?? blankSegments(exercise.question).slice(1).map(() => null);
 }
 
 function agreedBlankAnswers(

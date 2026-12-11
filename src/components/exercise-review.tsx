@@ -29,13 +29,18 @@ function isColoringExercise(exercise: ChecklistExercise): exercise is ColoringEx
   return Boolean(exercise.coloring && exercise.questionConfirmed && !exercise.questionCorrection && !exercise.proposedQuestion);
 }
 
+function hasBlankFields(exercise: ChecklistExercise) {
+  return !exercise.wordColoring
+    && (exercise.blankAnswers !== undefined || blankSegments(currentQuestion(exercise, {})).length > 0);
+}
+
 function blankValues(exercise: ChecklistExercise, draft: Draft) {
-  if (exercise.wordColoring) return [];
+  const count = blankSegments(currentQuestion(exercise, draft)).slice(1).length;
+  const savedCount = blankSegments(currentQuestion(exercise, {})).slice(1).length;
+  if (draft.blankAnswers?.length === count) return draft.blankAnswers;
 
-  const count = blankSegments(exercise.questionCorrection ?? exercise.question).length - 1;
-  if (count < 1) return [];
-
-  return draft.blankAnswers ?? Array.from({ length: count }, (_, index) => {
+  return Array.from({ length: count }, (_, index) => {
+    if (count !== savedCount) return "";
     if (exercise.blankAnswers) return exercise.blankAnswers[index] ?? "";
 
     return count === 1 ? exercise.answer.slice(0, MAX_BLANK_ANSWER) : "";
@@ -51,9 +56,9 @@ function toRetry(exercise: ChecklistExercise, draft: Draft): Retry | null {
 
   const question = currentQuestion(exercise, draft).trim();
   const questionOverride = draft.editing || draft.question !== undefined || questionNeedsInput(exercise) ? question : undefined;
-  const blankAnswers = blankValues(exercise, draft).map(answer => answer.trim());
-  if (blankAnswers.length) {
-    if (blankSegments(question).length !== blankAnswers.length + 1 || blankAnswers.includes("")) return null;
+  if (hasBlankFields(exercise)) {
+    const blankAnswers = blankValues(exercise, draft).map(answer => answer.trim());
+    if (!blankAnswers.length || blankAnswers.includes("")) return null;
 
     return { id: exercise.id, blankAnswers, questionOverride };
   }
@@ -82,14 +87,22 @@ type FieldsProps = {
 
 function ReviewFields({ showInstruction, ...props }: FieldsProps & { showInstruction: boolean }) {
   const { exercise, draft, change, fieldId } = props;
+  if (!hasBlankFields(exercise)) return <ExerciseFields {...props} />;
+
+  const question = currentQuestion(exercise, draft);
   const answers = blankValues(exercise, draft);
-  if (!answers.length) return <ExerciseFields {...props} />;
+
+  function changeQuestion(value: string) {
+    const count = blankSegments(value).slice(1).length;
+    const blankAnswers = count === answers.length ? answers : Array<string>(count).fill("");
+    change({ question: value, blankAnswers, editing: true });
+  }
 
   return <FillBlankExercise fieldId={fieldId} name={exercise.name} answers={answers} hint={exercise.hint}
-    question={currentQuestion(exercise, draft)} original={exercise.questionCorrection ?? exercise.question}
+    question={question} original={exercise.questionCorrection ?? exercise.question}
     showInstruction={showInstruction}
-    confirmed={!questionNeedsInput(exercise)} editing={draft.editing ?? Boolean(exercise.proposedQuestion)}
-    setEditing={editing => change({ editing })} changeQuestion={question => change({ question })}
+    confirmed={!questionNeedsInput(exercise)} editing={draft.editing ?? Boolean(exercise.proposedQuestion || !answers.length)}
+    setEditing={editing => change({ editing })} changeQuestion={changeQuestion}
     changeAnswers={blankAnswers => change({ blankAnswers })} />;
 }
 
@@ -221,7 +234,7 @@ function reviewGroups(exercises: ChecklistExercise[]) {
 }
 
 function sharedBlankInstruction(first: ChecklistExercise | undefined, second: ChecklistExercise, drafts: Record<string, Draft>) {
-  if (!first || ![first, second].every(row => blankValues(row, {}).length > 0)) return false;
+  if (!first || ![first, second].every(hasBlankFields)) return false;
 
   const family = (row: ChecklistExercise) => row.name.match(/^(.*\d)\.\d+$/u)?.[1];
   if (!family(first) || family(first) !== family(second)) return false;
@@ -422,7 +435,7 @@ export function ExerciseReview({ homeworkId, revision, checklist, schoolNote, he
   const incomplete = retries.includes(null);
   const incompleteBlanks = selected.some((exercise, index) => retries[index] === null && !isColoringExercise(exercise));
   const incompleteColoring = selected.some((exercise, index) => retries[index] === null && isColoringExercise(exercise));
-  const inlineSelected = selected.some(exercise => isColoringExercise(exercise) || blankValues(exercise, {}).length > 0);
+  const inlineSelected = selected.some(exercise => isColoringExercise(exercise) || hasBlankFields(exercise));
   const pendingParts = checklist.checking;
 
   async function settled(result?: MutationResult) {

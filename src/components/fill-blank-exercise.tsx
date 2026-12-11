@@ -1,6 +1,6 @@
 import { Fragment } from "react";
 import { Pencil } from "lucide-react";
-import { blankSegments, MAX_BLANK_ANSWER } from "@/lib/fill-blanks";
+import { blankSegments, MAX_BLANK_ANSWER, MAX_BLANKS } from "@/lib/fill-blanks";
 import { MAX_EXERCISE_QUESTION } from "@/lib/homework-checklist";
 
 function sentenceStart(question: string, name: string) {
@@ -64,9 +64,10 @@ export function FillBlankExercise({ fieldId, name, question, original, answers, 
       {editing ? (
         <label className="block text-sm font-semibold text-ink">
           Pataisyk sąlygą pagal knygą. Tarpus žymėk _____.
+          <span className="mt-1 block font-normal text-ink-soft">Jei pakeisi tarpų skaičių, įrašyk atsakymus iš naujo.</span>
           <textarea className="mt-1.5 min-h-24 w-full rounded-lg border border-rule bg-sheet px-3 py-2 text-base font-normal"
             value={question} maxLength={MAX_EXERCISE_QUESTION} required onChange={event => changeQuestion(event.target.value)} />
-          {!valid && <span className="block text-pen-deep">Palik tiek pat tarpų, kiek yra sakinyje.</span>}
+          {!valid && <span className="block text-pen-deep">Pažymėk bent vieną tarpą. Daugiausia galima pažymėti {MAX_BLANKS}.</span>}
         </label>
       ) : (
         <button type="button" className="inline-flex min-h-11 items-center gap-2 text-left text-xs font-semibold text-pen-deep underline underline-offset-2"
