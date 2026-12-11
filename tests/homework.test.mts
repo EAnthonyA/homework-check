@@ -1189,6 +1189,103 @@ test("a numbered worksheet keeps the school scope and a single level of rows acr
   assert.equal(repairPhotoChecklist({ ...legacy, version: 1 }, note).exercises.length, legacy.exercises.length);
 });
 
+test("a multi-page workbook restores saved marks from equivalent labels without grading grouped rows", async () => {
+  const { buildPhotoChecklist } = await import("../src/lib/homework-checklist");
+  const description = "Pabaigti pratimus sąsiuvinyje – 6,8,10 ir 11 p.87-88. Pakartoti nosinių raidžių rašybą.";
+  const item = repo.upsertHomeworkItem({
+    sourceId: "multi-page-workbook", subject: "Lietuvių kalba", description, dueDate: "2026-12-14",
+  }).item;
+  const reading = (model: string, parts: [string, string, "correct" | "incorrect"][], assignedParts = parts.map(([part]) => part)) => ({
+    model,
+    rawResponse: "",
+    notes: [],
+    taskTextVisibility: "clear" as const,
+    handwritingLegibility: "clear" as const,
+    assignedParts,
+    checks: parts.map(([part, answerRead, verdict]) => ({
+      part, verdict, answerRead, questionRead: "Įrašykite tinkamą žodžio formą.", reason: "",
+    })),
+  });
+  const primary = reading("primary", [
+    ["p. 86, 6.1", "skaitė", "correct"], ["p. 86, 6.2", "bėgi", "incorrect"],
+    ["p. 86, 8.1", "žino", "correct"], ["p. 87, 10.1 (gerą)", "ą", "correct"],
+    ["p. 88, 11 (tęsinys)", "ėjo", "correct"],
+  ]);
+  const verifier = reading("verifier", [
+    ["6 (1 sakinys)", "skaitė", "correct"], ["6 (2 sakinys)", "bėgi", "incorrect"],
+    ["8.1", "žinau", "correct"], ["10.1", "ą", "correct"], ["11", "ėjo", "correct"],
+  ], ["6", "8", "10", "11"]);
+  const original = buildPhotoChecklist("p. 87-88", primary, verifier);
+  assert.ok(original.exercises.length > 5);
+  assert.equal(repo.commitSubmission({
+    userId: "kid", homeworkId: item.id, imagePaths: ["/saved.jpg"],
+    aiDebug: JSON.stringify({ ...primary, verification: verifier }),
+  }, 0, { checklist: original, expectedChecklistVersion: null, homework: item }), true);
+
+  const saved = repo.getChecklist(repo.getSubmission("kid", item.id)!)!.checklist;
+  assert.equal(saved.scope, "unconfirmed");
+  assert.deepEqual(saved.exercises.map(({ id, status }) => [id, status]), [
+    ["p-86-6-1", "correct"], ["p-86-6-2", "incorrect"], ["p-86-8-1", "needs_input"],
+    ["p-87-10", "needs_input"], ["p-88-11", "needs_input"],
+  ]);
+  assert.deepEqual(buildPhotoChecklist(description, primary, verifier).exercises, saved.exercises);
+
+  const repeated = reading("primary", [["p. 87, 6.1", "skaitė", "correct"], ["p. 88, 6.1", "skaitė", "correct"]]);
+  const ambiguous = buildPhotoChecklist(description, repeated, verifier);
+  assert.ok(ambiguous.exercises.filter(row => row.id.includes("-6-")).every(row => row.status !== "correct"));
+});
+
+test("photo replacement keeps verified rows through a failed reading and completes from the merged checklist", async () => {
+  const { buildPhotoChecklist, mergePhotoChecklist } = await import("../src/lib/homework-checklist");
+  const description = "Atlikti 6 ir 8 p. 87–88.";
+  const item = repo.upsertHomeworkItem({
+    sourceId: "retry-multi-page-workbook", subject: "Lietuvių kalba", description, dueDate: "2026-12-14",
+  }).item;
+  const reading = (model: string, parts: [string, "correct" | "incorrect"][]) => ({
+    model,
+    rawResponse: "",
+    notes: [],
+    taskTextVisibility: "clear" as const,
+    handwritingLegibility: "clear" as const,
+    assignedParts: parts.map(([part]) => part),
+    checks: parts.map(([part, verdict]) => ({
+      part, verdict, answerRead: "eina", questionRead: "Įrašykite tinkamą žodį.", reason: "",
+    })),
+  });
+
+  const first = buildPhotoChecklist(description, reading("primary", [["p. 87, 6", "correct"], ["p. 88, 8", "incorrect"]]),
+    reading("verifier", [["6", "correct"], ["8", "incorrect"]]));
+  const typed = { ...first, exercises: first.exercises.map(row => row.id === "p-88-8"
+    ? { ...row, status: "correct" as const, answer: "eina", checkedBy: "text" as const } : row) };
+  const stillCorrect = mergePhotoChecklist(typed, first, description);
+  assert.deepEqual(stillCorrect.exercises[1], { ...typed.exercises[1], removalRequested: undefined });
+
+  assert.equal(first.scope, "photos");
+  assert.equal(repo.commitSubmission({ userId: "kid", homeworkId: item.id, imagePaths: ["/first.jpg"] },
+    0, { checklist: first, expectedChecklistVersion: null, homework: item }), true);
+
+  const retry = buildPhotoChecklist(description, reading("primary", [["6", "incorrect"]]), null);
+  assert.equal(repo.commitSubmission({ userId: "kid", homeworkId: item.id, imagePaths: ["/blurry.jpg"], expectedRevision: 1 },
+    0, { checklist: retry, expectedChecklistVersion: 0, homework: item }), true);
+
+  const afterRetry = repo.getChecklist(repo.getSubmission("kid", item.id)!)!.checklist;
+  assert.deepEqual(afterRetry.exercises.map(({ id, status }) => [id, status]), [
+    ["p-87-6", "correct"], ["p-88-8", "incorrect"],
+  ]);
+  assert.equal(repo.getHomeworkById(item.id)?.done_at, null);
+
+  const last = buildPhotoChecklist(description, reading("primary", [["p. 88, 8", "correct"]]),
+    reading("verifier", [["8", "correct"]]));
+  assert.equal(repo.commitSubmission({ userId: "kid", homeworkId: item.id, imagePaths: ["/corrected.jpg"],
+    expectedRevision: 2, aiDone: false, aiCorrect: null },
+  0, { checklist: last, expectedChecklistVersion: 0, homework: item }), true);
+
+  const submission = repo.getSubmission("kid", item.id)!;
+  assert.equal(submission.ai_done, 1);
+  assert.equal(submission.ai_correct, 1);
+  assert.equal(repo.getHomeworkById(item.id)?.done_source, "ai");
+});
+
 test("photo checklist recovers shared text only from a matching sibling on the same page", async () => {
   const { buildPhotoChecklist } = await import("../src/lib/homework-checklist");
   const instruction = "Išrinkite tuos skaičius, kurie dalijasi iš:";
