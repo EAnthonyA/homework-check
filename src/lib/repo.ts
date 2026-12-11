@@ -1056,6 +1056,7 @@ export function claimTextCheck(state: ChecklistMutation, requestId: string, requ
       return {
         ...exercise,
         answer: input.answer,
+        blankAnswers: input.blankAnswers,
         coloring: exercise.coloring && input.marks ? { ...exercise.coloring, marks: input.marks } : exercise.coloring,
         proposedQuestion: input.corrected ? input.question : undefined,
         status: "error" as const,

@@ -8,10 +8,13 @@ import { printedChoices } from "@/lib/exercise-progress";
 import type { ColoringTask, WordMark } from "@/lib/coloring-task";
 import { ChecklistProgress, ExerciseStatus } from "./checklist-progress";
 import { ColoringExercise, type ColoringExerciseItem } from "./coloring-exercise";
+import { blankSegments, MAX_BLANK_ANSWER } from "@/lib/fill-blanks";
+import { blankPrompt, FillBlankExercise } from "./fill-blank-exercise";
 
 type Changes = { added: string[]; removed: string[]; confirm: boolean };
-type Draft = { answer?: string; question?: string; editing?: boolean; marks?: ColoringTask["marks"] };
-type Retry = { id: string; answer: string; questionOverride?: string } | { id: string; marks: WordMark[] };
+type Draft = { answer?: string; question?: string; editing?: boolean; marks?: ColoringTask["marks"]; blankAnswers?: string[] };
+type Retry = { id: string; answer: string; questionOverride?: string } | { id: string; marks: WordMark[] }
+  | { id: string; blankAnswers: string[]; questionOverride?: string };
 type MutationResult = { completed: boolean; parts?: CheckedPart[] };
 
 function currentQuestion(exercise: ChecklistExercise, draft: Draft) {
@@ -26,6 +29,19 @@ function isColoringExercise(exercise: ChecklistExercise): exercise is ColoringEx
   return Boolean(exercise.coloring && exercise.questionConfirmed && !exercise.questionCorrection && !exercise.proposedQuestion);
 }
 
+function blankValues(exercise: ChecklistExercise, draft: Draft) {
+  if (exercise.wordColoring) return [];
+
+  const count = blankSegments(exercise.questionCorrection ?? exercise.question).length - 1;
+  if (count < 1) return [];
+
+  return draft.blankAnswers ?? Array.from({ length: count }, (_, index) => {
+    if (exercise.blankAnswers) return exercise.blankAnswers[index] ?? "";
+
+    return count === 1 ? exercise.answer.slice(0, MAX_BLANK_ANSWER) : "";
+  });
+}
+
 function toRetry(exercise: ChecklistExercise, draft: Draft): Retry | null {
   if (isColoringExercise(exercise)) {
     const marks = draft.marks ?? exercise.coloring.marks;
@@ -34,9 +50,15 @@ function toRetry(exercise: ChecklistExercise, draft: Draft): Retry | null {
   }
 
   const question = currentQuestion(exercise, draft).trim();
-  const override = draft.editing || questionNeedsInput(exercise);
+  const questionOverride = draft.editing || draft.question !== undefined || questionNeedsInput(exercise) ? question : undefined;
+  const blankAnswers = blankValues(exercise, draft).map(answer => answer.trim());
+  if (blankAnswers.length) {
+    if (blankSegments(question).length !== blankAnswers.length + 1 || blankAnswers.includes("")) return null;
 
-  return { id: exercise.id, answer: (draft.answer ?? exercise.answer).trim(), ...(override && { questionOverride: question }) };
+    return { id: exercise.id, blankAnswers, questionOverride };
+  }
+
+  return { id: exercise.id, answer: (draft.answer ?? exercise.answer).trim(), questionOverride };
 }
 
 async function changeChecklist(homeworkId: string, method: "PATCH" | "POST", body: object) {
@@ -51,12 +73,27 @@ async function changeChecklist(homeworkId: string, method: "PATCH" | "POST", bod
   return result as MutationResult;
 }
 
-function ExerciseFields({ exercise, draft, change, fieldId }: {
+type FieldsProps = {
   fieldId: string;
   exercise: ChecklistExercise;
   draft: Draft;
   change: (draft: Draft) => void;
-}) {
+};
+
+function ReviewFields({ showInstruction, ...props }: FieldsProps & { showInstruction: boolean }) {
+  const { exercise, draft, change, fieldId } = props;
+  const answers = blankValues(exercise, draft);
+  if (!answers.length) return <ExerciseFields {...props} />;
+
+  return <FillBlankExercise fieldId={fieldId} name={exercise.name} answers={answers} hint={exercise.hint}
+    question={currentQuestion(exercise, draft)} original={exercise.questionCorrection ?? exercise.question}
+    showInstruction={showInstruction}
+    confirmed={!questionNeedsInput(exercise)} editing={draft.editing ?? Boolean(exercise.proposedQuestion)}
+    setEditing={editing => change({ editing })} changeQuestion={question => change({ question })}
+    changeAnswers={blankAnswers => change({ blankAnswers })} />;
+}
+
+function ExerciseFields({ exercise, draft, change, fieldId }: FieldsProps) {
   const question = currentQuestion(exercise, draft);
   const editing = draft.editing || questionNeedsInput(exercise);
   const choices = questionNeedsInput(exercise) ? [] : printedChoices(question);
@@ -121,7 +158,7 @@ function ExerciseFields({ exercise, draft, change, fieldId }: {
   );
 }
 
-function ExerciseRow({ exercise, selected, checking, atLimit, toggle, draft, change, fieldPrefix, next }: {
+function ExerciseRow({ exercise, selected, checking, atLimit, toggle, draft, change, fieldPrefix, next, showInstruction }: {
   fieldPrefix: string;
   next?: ChecklistExercise;
   exercise: ChecklistExercise;
@@ -131,6 +168,7 @@ function ExerciseRow({ exercise, selected, checking, atLimit, toggle, draft, cha
   toggle: () => void;
   draft: Draft;
   change: (draft: Draft) => void;
+  showInstruction: boolean;
 }) {
   const done = exercise.status === "correct";
 
@@ -146,7 +184,8 @@ function ExerciseRow({ exercise, selected, checking, atLimit, toggle, draft, cha
           <ExerciseStatus exercise={exercise} checking={checking} />
         </span>
       </label>
-      {selected && !done && <ExerciseFields exercise={exercise} draft={draft} change={change} fieldId={fieldPrefix + exercise.id} />}
+      {selected && !done && <ReviewFields exercise={exercise} draft={draft} change={change}
+        fieldId={fieldPrefix + exercise.id} showInstruction={showInstruction} />}
       {next && (
         <a href={"#" + fieldPrefix + next.id}
           className="mb-3 inline-flex min-h-11 items-center gap-2 text-sm font-bold text-pen-deep underline underline-offset-2">
@@ -181,6 +220,17 @@ function reviewGroups(exercises: ChecklistExercise[]) {
   return groups;
 }
 
+function sharedBlankInstruction(first: ChecklistExercise | undefined, second: ChecklistExercise, drafts: Record<string, Draft>) {
+  if (!first || ![first, second].every(row => blankValues(row, {}).length > 0)) return false;
+
+  const family = (row: ChecklistExercise) => row.name.match(/^(.*\d)\.\d+$/u)?.[1];
+  if (!family(first) || family(first) !== family(second)) return false;
+
+  const prompt = (row: ChecklistExercise) => blankPrompt(currentQuestion(row, drafts[row.id] ?? {}), row.name).instruction;
+  const instruction = prompt(first);
+  return Boolean(instruction && instruction === prompt(second));
+}
+
 function ExerciseRows({ exercises, selected, checking, drafts, fieldPrefix, toggle, change, color }: {
   exercises: ChecklistExercise[];
   selected: ChecklistExercise[];
@@ -194,6 +244,7 @@ function ExerciseRows({ exercises, selected, checking, drafts, fieldPrefix, togg
   const selectedIds = new Set(selected.map(exercise => exercise.id));
   const atLimit = selected.length >= MAX_TEXT_CHECKS;
   const next = new Map(selected.map((exercise, index) => [exercise.id, selected[index + 1]]));
+  const previous = new Map(selected.map((exercise, index) => [exercise.id, selected[index - 1]]));
 
   return (
     <ol className="divide-y divide-rule">
@@ -211,7 +262,10 @@ function ExerciseRows({ exercises, selected, checking, drafts, fieldPrefix, togg
         }
 
         const { exercise } = group;
-        return <ExerciseRow key={exercise.id} fieldPrefix={fieldPrefix} next={next.get(exercise.id)} exercise={exercise}
+        const nextExercise = next.get(exercise.id);
+        const sameInstruction = nextExercise && sharedBlankInstruction(exercise, nextExercise, drafts);
+        return <ExerciseRow key={exercise.id} fieldPrefix={fieldPrefix} next={sameInstruction ? undefined : nextExercise} exercise={exercise}
+          showInstruction={!sharedBlankInstruction(previous.get(exercise.id), exercise, drafts)}
           selected={selectedIds.has(exercise.id)} checking={checking.includes(exercise.id)} atLimit={atLimit}
           toggle={() => toggle(exercise.id)} draft={drafts[exercise.id] ?? {}}
           change={draft => change(exercise.id, draft)} />;
@@ -331,6 +385,24 @@ function UnresolvedExercises({ homeworkId, parts, existingRequest, onContinue }:
   );
 }
 
+function RetryButton({ count, pending, sticky, incompleteColoring, incompleteBlanks }: {
+  count: number;
+  pending: boolean;
+  sticky: boolean;
+  incompleteColoring: boolean;
+  incompleteBlanks: boolean;
+}) {
+  return (
+    <div className={sticky ? "sticky bottom-2 z-10 rounded-card border border-rule bg-sheet p-2" : undefined}>
+      <button type="submit" className="btn btn-primary w-full" disabled={incompleteColoring || incompleteBlanks}>
+        {pending ? "Tikrinama…" : count === 1 ? "Patikrinti šią dalį" : `Patikrinti pasirinktas dalis (${count})`}
+      </button>
+      {incompleteColoring && <p className="mt-2 text-sm text-ink-soft">Patikslink visus neaiškiai pažymėtus pasirinkto sakinio žodžius.</p>}
+      {incompleteBlanks && <p className="mt-2 text-sm text-ink-soft">Užpildyk visus pasirinktų sakinių tarpus.</p>}
+    </div>
+  );
+}
+
 export function ExerciseReview({ homeworkId, revision, checklist, schoolNote, helpRequest, onContinue, onComplete, onChecked }: {
   homeworkId: string;
   revision: number;
@@ -347,8 +419,10 @@ export function ExerciseReview({ homeworkId, revision, checklist, schoolNote, he
   const queryClient = useQueryClient();
   const selected = checklist.exercises.filter(exercise => exercise.status !== "correct" && selectedIds.includes(exercise.id));
   const retries = selected.map(exercise => toRetry(exercise, drafts[exercise.id] ?? {}));
-  const incompleteColoring = retries.includes(null);
-  const coloringSelected = selected.some(isColoringExercise);
+  const incomplete = retries.includes(null);
+  const incompleteBlanks = selected.some((exercise, index) => retries[index] === null && !isColoringExercise(exercise));
+  const incompleteColoring = selected.some((exercise, index) => retries[index] === null && isColoringExercise(exercise));
+  const inlineSelected = selected.some(exercise => isColoringExercise(exercise) || blankValues(exercise, {}).length > 0);
   const pendingParts = checklist.checking;
 
   async function settled(result?: MutationResult) {
@@ -376,7 +450,7 @@ export function ExerciseReview({ homeworkId, revision, checklist, schoolNote, he
 
   function retry(event: FormEvent) {
     event.preventDefault();
-    if (!retries.length || pending || incompleteColoring) return;
+    if (!retries.length || pending || incomplete) return;
 
     mutation.mutate({ method: "POST", data: { requestId: crypto.randomUUID(), exercises: retries } });
   }
@@ -413,12 +487,8 @@ export function ExerciseReview({ homeworkId, revision, checklist, schoolNote, he
             fieldPrefix={fieldPrefix} toggle={toggle} change={changeDraft} color={changeColoring} />
           {atLimit && <p className="mb-2 text-xs text-ink-soft">Vienu metu galima patikrinti iki {MAX_TEXT_CHECKS} dalių.</p>}
           {selected.length > 0 && (
-            <div className={coloringSelected ? "sticky bottom-2 z-10 rounded-card border border-rule bg-sheet p-2" : undefined}>
-              <button type="submit" className="btn btn-primary w-full" disabled={incompleteColoring}>
-                {pending ? "Tikrinama…" : selected.length === 1 ? "Patikrinti šią dalį" : `Patikrinti pasirinktas dalis (${selected.length})`}
-              </button>
-              {incompleteColoring && <p className="mt-2 text-sm text-ink-soft">Patikslink visus neaiškiai pažymėtus pasirinkto sakinio žodžius.</p>}
-            </div>
+            <RetryButton count={selected.length} pending={pending} sticky={inlineSelected}
+              incompleteColoring={incompleteColoring} incompleteBlanks={incompleteBlanks} />
           )}
         </fieldset>
       </form>
