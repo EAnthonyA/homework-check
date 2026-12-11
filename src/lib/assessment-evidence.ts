@@ -1,6 +1,7 @@
 import { MAX_EXERCISES, parseInventory } from "./exercise-progress";
 import { sanitizeFreeText } from "./sanitize";
 import { parseStoredColoring } from "./word-coloring";
+import { parseBlankAnswers } from "./fill-blanks";
 
 export function parseAssessmentEvidence(value: unknown) {
   if (typeof value !== "object" || value === null) return null;
@@ -15,14 +16,17 @@ export function parseAssessmentEvidence(value: unknown) {
       .filter((word): word is string => typeof word === "string")
       .slice(0, 100).map(word => sanitizeFreeText(word, 100)).filter(Boolean) : undefined;
     const coloring = parseStoredColoring(check.coloring);
+    const questionRead = text(check.questionRead, 2_000) || "neįskaitoma";
+    const blankAnswers = parseBlankAnswers(check.blankAnswers, questionRead);
     return [{
       part: text(check.part, 100) || "numeris neįskaitomas",
       verdict: allowed(check.verdict, ["correct", "incorrect", "unverifiable"] as const, "unverifiable"),
-      questionRead: text(check.questionRead, 2_000) || "neįskaitoma",
+      questionRead,
       answerRead: text(check.answerRead, 2_000) || "neįskaitoma",
       reason: text(check.reason) || "AI nepateikė priežasties.",
       ...(wordColoring && { wordColoring }),
       ...(coloring && { coloring }),
+      ...(blankAnswers && { blankAnswers }),
     }];
   }).slice(0, MAX_EXERCISES) : [];
   const notes = Array.isArray(debug.notes)

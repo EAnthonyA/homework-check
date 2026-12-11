@@ -6,6 +6,7 @@ import {
   type CheckedPart, type ChecklistExercise, editChecklist, isNumericSubpartFragment, MAX_EXERCISE_ANSWER, MAX_EXERCISE_QUESTION, MAX_TEXT_CHECKS,
 } from "@/lib/homework-checklist";
 import { formatColoringAnswer, WORD_MARKS, type WordMark } from "@/lib/coloring-task";
+import { blankSegments, MAX_BLANK_ANSWER, MAX_BLANKS } from "@/lib/fill-blanks";
 import {
   claimTextCheck, commitChecklistEdit, decideChecklistRemoval, finishTextCheck, getChecklist,
   getHomeworkById, getSubmission, getTextCheck, type ChecklistMutation, type TypedAnswer,
@@ -28,8 +29,10 @@ const editRequest = revision.extend({
 });
 
 const retryPart = z.union([
-  z.object({ id: text(120), marks: z.array(z.enum(WORD_MARKS)).min(1).max(100) }),
-  z.object({ id: text(120), answer: text(MAX_EXERCISE_ANSWER), questionOverride: text(MAX_EXERCISE_QUESTION).optional() }),
+  z.strictObject({ id: text(120), marks: z.array(z.enum(WORD_MARKS)).min(1).max(100) }),
+  z.strictObject({ id: text(120), blankAnswers: z.array(text(MAX_BLANK_ANSWER)).min(1).max(MAX_BLANKS),
+    questionOverride: text(MAX_EXERCISE_QUESTION).optional() }),
+  z.strictObject({ id: text(120), answer: text(MAX_EXERCISE_ANSWER), questionOverride: text(MAX_EXERCISE_QUESTION).optional() }),
 ]);
 
 const retryRequest = revision.extend({ requestId: z.uuid(), exercises: z.array(retryPart).min(1).max(MAX_TEXT_CHECKS) });
@@ -128,13 +131,28 @@ function typedAnswers(state: ChecklistMutation, exercises: RetryRequest["exercis
     const exercise = state.checklist.exercises.find(item => item.id === input.id);
     if (!exercise || exercise.status === "correct" || answered.has(input.id)) return null;
 
-    const answer = "marks" in input ? coloringAnswer(exercise, input.marks) : textAnswer(exercise, input);
+    const answer = retryAnswer(exercise, input);
     if (!answer || answer instanceof Response) return answer;
     answered.add(input.id);
     inputs.push(answer);
   }
 
   return inputs;
+}
+
+function retryAnswer(exercise: ChecklistExercise, input: RetryRequest["exercises"][number]) {
+  if ("marks" in input) return coloringAnswer(exercise, input.marks);
+  if (!("blankAnswers" in input)) return textAnswer(exercise, input);
+
+  const { id, blankAnswers, questionOverride } = input;
+  const answer = textAnswer(exercise, { id, answer: blankAnswers.join(" | "), questionOverride });
+  if (!answer || answer instanceof Response) return answer;
+
+  if (exercise.wordColoring || blankSegments(answer.question).length !== blankAnswers.length + 1) {
+    return error("Įrašyk po vieną atsakymą į kiekvieną sakinio tarpą.");
+  }
+
+  return { ...answer, blankAnswers };
 }
 
 function coloringAnswer(exercise: ChecklistExercise, marks: WordMark[]): TypedAnswer | Response {
@@ -190,8 +208,8 @@ async function runTextCheck(state: ChecklistMutation, input: RetryRequest, encod
 
   let grading: Awaited<ReturnType<typeof evaluateTypedExercises>> | null = null;
   try {
-    const data = answers.map(({ id, question, answer, originalQuestion }) => ({
-      id, question, answer, ...(originalQuestion && { originalQuestion }),
+    const data = answers.map(({ id, question, answer, originalQuestion, blankAnswers }) => ({
+      id, question, answer, originalQuestion, blankAnswers,
     }));
     grading = await evaluateTypedExercises(data, input.requestId, deadline - Date.now());
   } catch {

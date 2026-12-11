@@ -2,6 +2,7 @@ import type { HomeworkAssessmentEvidence } from "./ai";
 import { exerciseKey, MAX_EXERCISES, questionReading, reconcileExercises, sameInventory, type ExerciseResult } from "./exercise-progress";
 import { sanitizeFreeText } from "./sanitize";
 import type { ColoringTask } from "./coloring-task";
+import { blankSegments } from "./fill-blanks";
 
 export const MAX_TEXT_CHECKS = 10;
 export const MAX_EXERCISE_QUESTION = 2_000;
@@ -27,6 +28,7 @@ export interface ChecklistExercise {
   removalRequested?: boolean;
   wordColoring?: true;
   coloring?: ColoringTask;
+  blankAnswers?: Array<string | null>;
 }
 
 export type CheckedPart = Pick<ChecklistExercise, "id" | "name" | "status" | "hint">;
@@ -48,6 +50,7 @@ export interface TextCheckInput {
   question: string;
   answer: string;
   originalQuestion?: string;
+  blankAnswers?: string[];
 }
 
 export interface TextCheckResult {
@@ -170,9 +173,9 @@ function numberedPhotoLabels(families: NumberedFamily[], readings: HomeworkAsses
   return [...checked, ...inventory];
 }
 
-function numberedRows(families: NumberedFamily[], labels: string[], coloringParts: string[] = []) {
+function numberedRows(families: NumberedFamily[], labels: string[], sentenceParts: string[] = []) {
   const parts = labels.map(label => resolveNumberedPart(label, families)).filter(part => part !== null);
-  const coloringRoots = new Set(coloringParts.flatMap(label => {
+  const sentenceRoots = new Set(sentenceParts.flatMap(label => {
     const part = resolveNumberedPart(label, families);
     return part && /^\d+$/u.test(part.child) ? [part.root] : [];
   }));
@@ -180,7 +183,7 @@ function numberedRows(families: NumberedFamily[], labels: string[], coloringPart
   return families.flatMap(({ page, number }) => {
     const root = page === null ? String(number) : `p. ${page}, ${number}`;
     const family = parts.filter(part => part.root === root);
-    if (coloringRoots.has(root)) return orderedChildren(family.filter(part => /^\d+$/u.test(part.child)));
+    if (sentenceRoots.has(root)) return orderedChildren(family.filter(part => /^\d+$/u.test(part.child)));
 
     // A whole exercise and its fragments cannot both be required. Keep the whole
     // when the readers disagree about the split. Fragment verdicts cannot grade it.
@@ -403,7 +406,31 @@ function photoExercise(label: string, results: Map<string, ExerciseResult>, read
     exercise.status = "error";
   }
 
-  return withColoringFeedback(exercise, readingsForPart, status, readings);
+  const blankAnswers = photoBlankAnswers(exercise, readingsForPart, readings);
+  return withColoringFeedback({ ...exercise, blankAnswers }, readingsForPart, status, readings);
+}
+
+function photoBlankAnswers(
+  exercise: ChecklistExercise,
+  checks: HomeworkAssessmentEvidence["checks"],
+  readings: HomeworkAssessmentEvidence[],
+) {
+  if (!checks.some(check => blankSegments(check.questionRead).length > 0)) return;
+
+  return agreedBlankAnswers(exercise, checks, readings) ?? blankSegments(exercise.question).slice(1).map(() => null);
+}
+
+function agreedBlankAnswers(
+  exercise: ChecklistExercise,
+  checks: HomeworkAssessmentEvidence["checks"],
+  readings: HomeworkAssessmentEvidence[],
+) {
+  if (!exercise.questionConfirmed || checks.length !== 2 || readings.length !== 2 || readings[0].model === readings[1].model) return;
+
+  const [first, second] = checks.map(check => check.blankAnswers);
+  if (!first || !second || first.length !== second.length) return;
+
+  return first.map((answer, index) => answer?.normalize("NFC") === second[index]?.normalize("NFC") ? answer : null);
 }
 
 function withColoringFeedback(
@@ -462,10 +489,10 @@ function photoLayout(scope: NumberedAssignment | null, originals: HomeworkAssess
   const observed = originals.flatMap(listedParts);
   if (!scope) return { labels: observed, readings: originals, hasPageCoverage: true };
 
-  const coloringParts = originals.flatMap(reading =>
-    reading.checks.filter(check => check.wordColoring).map(check => check.part));
+  const sentenceParts = originals.flatMap(reading =>
+    reading.checks.filter(check => check.wordColoring || check.blankAnswers).map(check => check.part));
   const families = numberedFamilies(scope, observed);
-  const labels = numberedRows(families, numberedPhotoLabels(families, originals), coloringParts);
+  const labels = numberedRows(families, numberedPhotoLabels(families, originals), sentenceParts);
   const rows = new Set(labels);
 
   return {
