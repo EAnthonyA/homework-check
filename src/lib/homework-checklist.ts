@@ -90,20 +90,19 @@ function numbersInRange(start: number, end: number) {
   return Array.from({ length: end - start + 1 }, (_, index) => start + index);
 }
 
-// Explicit exercise lists on one page, in either order used in school notes.
-function numberedPage(text: string) {
-  const page = String.raw`\b(?:p(?:sl)?\.?|page|puslapis)\s*(\d+)\b`;
-  const numbers = String.raw`\d+(?:(?:\s*[,–—-]\s*|\s+ir\s+)\d+)*`;
-  const pages = [...text.matchAll(new RegExp(page, "giu"))];
-  if (pages.length !== 1) return null;
-
-  const pageNumber = Number(pages[0][1]);
+// An explicit exercise list can refer to one page or span several pages.
+function numberedAssignment(text: string) {
+  const page = String.raw`\b(?:p(?:sl)?\.?|page|puslapis|puslapiai)\s*(\d+)(?:\s*[-–—]\s*\d+)?\b`;
+  const separator = String.raw`(?:\s*[,–—-]\s*|\s+ir\s+)`;
+  const numbers = String.raw`\d+(?:${separator}\d+)*`;
   const references = schoolReferences(text);
-  if (references.length !== 1 || references[0] !== `p. ${pageNumber}`) return null;
+  if (!references.length || references.some(reference => !reference.startsWith("p. "))) return null;
+  if ([...text.matchAll(new RegExp(page, "giu"))].length !== 1) return null;
 
-  const before = text.match(new RegExp(`\\b(${numbers})\\s+(?:užduoči\\p{L}*|užduot\\p{L}*|pratim\\p{L}*)\\s+${page}`, "iu"));
+  const before = text.match(new RegExp(`(?<![\\p{L}\\d.,])(${numbers})\\s+(?:užduoči\\p{L}*|užduot\\p{L}*|pratim\\p{L}*)\\s+${page}`, "iu"));
+  const bareList = text.match(new RegExp(`(?<![\\p{L}\\d.,])(${numbers}${separator}\\d+)\\s+${page}`, "iu"));
   const after = text.match(new RegExp(`${page}\\s*,\\s*(?:užduotys\\s+|pratimai\\s+)?(${numbers})(?![\\p{L}\\d]|\\.\\s*\\d|\\s*[,–—-]\\s*\\d)`, "iu"));
-  const listed = before?.[1] ?? after?.[2];
+  const listed = before?.[1] ?? bareList?.[1] ?? after?.[2];
   if (!listed) return null;
 
   const groups = listed.split(/\s*,\s*|\s+ir\s+/iu).map(entry => {
@@ -113,44 +112,79 @@ function numberedPage(text: string) {
   const requested = groups.flat();
   if (groups.some(group => !group.length) || requested.length > MAX_EXERCISES) return null;
 
-  return { page: pageNumber, numbers: [...new Set(requested)] };
+  return { pages: references.map(reference => Number(reference.slice(3))), numbers: [...new Set(requested)] };
 }
 
-type NumberedPage = NonNullable<ReturnType<typeof numberedPage>>;
+type NumberedAssignment = NonNullable<ReturnType<typeof numberedAssignment>>;
 
-function numberedPart(label: string, page: number) {
-  const identity = exerciseIdentity(label);
-  if (identity.page !== null && identity.page !== page) return null;
-
-  const key = identity.id.replace(/^p-\d+-?/u, "");
+function numberedPart(label: string) {
+  const { id, page } = exerciseIdentity(label);
+  const key = page === null ? id : id.slice(`p-${page}-`.length);
   const match = key.match(/^(\d+)(?:-(.+))?$/u);
   if (!match) return null;
 
-  const number = Number(match[1]);
   const rawSuffix = match[2] ?? "";
   const sentence = rawSuffix.match(/^(?:užd-)?(\d+)-sakinys$/u);
   const suffix = rawSuffix === "užd" ? "" : sentence?.[1] ?? rawSuffix;
   const child = /^(?:\d+|[a-z])$/u.test(suffix) ? suffix : "";
-  const root = `p. ${page}, ${number}`;
-  const separator = /^\d+$/u.test(child) ? "." : "";
 
-  return { number, suffix, child, root, label: child ? root + separator + child : root };
+  return { number: Number(match[1]), page, suffix, child };
 }
 
-function numberedPageRows(scope: NumberedPage, labels: string[], coloringParts: string[] = []) {
-  const parts = labels.map(label => numberedPart(label, scope.page)).filter(part => part !== null);
-  const coloringExercises = new Set(coloringParts.flatMap(label => {
-    const part = numberedPart(label, scope.page);
-    return part && /^\d+$/u.test(part.child) ? [part.number] : [];
+type NumberedPart = NonNullable<ReturnType<typeof numberedPart>>;
+type NumberedFamily = Pick<NumberedPart, "page" | "number">;
+
+function numberedFamilies(scope: NumberedAssignment, labels: string[]): NumberedFamily[] {
+  const parts = labels.map(numberedPart).filter(part => part !== null);
+  return scope.numbers.flatMap(number => {
+    const observed = parts.filter(part => part.number === number && part.page !== null).map(part => part.page);
+    const pages = scope.pages.length === 1 ? scope.pages : [...new Set(observed)];
+    return (pages.length ? pages : [null]).map(page => ({ number, page }));
+  });
+}
+
+function resolveNumberedPart(label: string, families: NumberedFamily[]) {
+  const part = numberedPart(label);
+  if (!part) return null;
+
+  const candidates = families.filter(family => family.number === part.number
+    && (part.page === null || family.page === part.page));
+  if (candidates.length !== 1) return null;
+
+  const { page, number } = candidates[0];
+  const root = page === null ? String(number) : `p. ${page}, ${number}`;
+  const separator = /^\d+$/u.test(part.child) ? "." : "";
+
+  return { ...part, root, label: part.child ? root + separator + part.child : root };
+}
+
+function numberedPhotoLabels(families: NumberedFamily[], readings: HomeworkAssessmentEvidence[]) {
+  const checked = readings.flatMap(reading => reading.checks.map(check => check.part));
+  const checkedParts = checked.map(label => resolveNumberedPart(label, families));
+  const splitRoots = new Set(checkedParts.flatMap(part => part?.child ? [part.root] : []));
+  const inventory = readings.flatMap(reading => reading.assignedParts ?? []).filter(label => {
+    const part = resolveNumberedPart(label, families);
+    return part && (part.suffix || !splitRoots.has(part.root));
+  });
+
+  return [...checked, ...inventory];
+}
+
+function numberedRows(families: NumberedFamily[], labels: string[], coloringParts: string[] = []) {
+  const parts = labels.map(label => resolveNumberedPart(label, families)).filter(part => part !== null);
+  const coloringRoots = new Set(coloringParts.flatMap(label => {
+    const part = resolveNumberedPart(label, families);
+    return part && /^\d+$/u.test(part.child) ? [part.root] : [];
   }));
 
-  return scope.numbers.flatMap(number => {
-    const family = parts.filter(part => part.number === number);
-    if (coloringExercises.has(number)) return orderedChildren(family.filter(part => /^\d+$/u.test(part.child)));
+  return families.flatMap(({ page, number }) => {
+    const root = page === null ? String(number) : `p. ${page}, ${number}`;
+    const family = parts.filter(part => part.root === root);
+    if (coloringRoots.has(root)) return orderedChildren(family.filter(part => /^\d+$/u.test(part.child)));
 
     // A whole exercise and its fragments cannot both be required. Keep the whole
     // when the readers disagree about the split. Fragment verdicts cannot grade it.
-    if (!family.length || family.some(part => !part.child)) return [`p. ${scope.page}, ${number}`];
+    if (!family.length || family.some(part => !part.child)) return [root];
 
     return orderedChildren(family);
   });
@@ -160,11 +194,12 @@ function orderedChildren(parts: Array<{ label: string }>) {
   return [...new Set(parts.map(part => part.label))].sort((a, b) => a.localeCompare(b, "lt", { numeric: true }));
 }
 
-function scopeReading(reading: HomeworkAssessmentEvidence, scope: NumberedPage, rows: Set<string>) {
-  const assignedParts = reading.assignedParts?.map(label => canonicalNumberedPart(label, scope, rows));
-  const checks = reading.checks.map(check => ({ check, part: canonicalNumberedPart(check.part, scope, rows) }));
+function scopeReading(reading: HomeworkAssessmentEvidence, families: NumberedFamily[], rows: Set<string>) {
+  const canonical = (label: string) => canonicalNumberedPart(label, families, rows);
+  const assignedParts = reading.assignedParts?.map(canonical);
+  const checks = reading.checks.map(check => ({ check, part: canonical(check.part) }));
   const partialFamilies = new Set(checks.filter(({ part }) => !part)
-    .map(({ check }) => numberedPart(check.part, scope.page)?.root));
+    .map(({ check }) => resolveNumberedPart(check.part, families)?.root));
   return {
     ...reading,
     assignedParts: assignedParts?.every(Boolean) ? assignedParts : undefined,
@@ -176,9 +211,14 @@ function scopeReading(reading: HomeworkAssessmentEvidence, scope: NumberedPage, 
   };
 }
 
-function canonicalNumberedPart(label: string, scope: NumberedPage, rows: Set<string>) {
-  const part = numberedPart(label, scope.page);
+function canonicalNumberedPart(label: string, families: NumberedFamily[], rows: Set<string>) {
+  const part = resolveNumberedPart(label, families);
   return part && part.suffix === part.child && rows.has(part.label) ? part.label : "";
+}
+
+function numberedPageCoverage(scope: NumberedAssignment, families: NumberedFamily[]) {
+  const observed = new Set(families.map(family => family.page));
+  return observed.size === scope.pages.length && scope.pages.every(page => observed.has(page));
 }
 
 function schoolReferences(text: string) {
@@ -418,18 +458,31 @@ function differentColoringWords(first: string, second: string) {
   return sanitizeFreeText([...new Set(words)].slice(0, 4).map(word => `„${word}“`).join(", "), 220);
 }
 
+function photoLayout(scope: NumberedAssignment | null, originals: HomeworkAssessmentEvidence[]) {
+  const observed = originals.flatMap(listedParts);
+  if (!scope) return { labels: observed, readings: originals, hasPageCoverage: true };
+
+  const coloringParts = originals.flatMap(reading =>
+    reading.checks.filter(check => check.wordColoring).map(check => check.part));
+  const families = numberedFamilies(scope, observed);
+  const labels = numberedRows(families, numberedPhotoLabels(families, originals), coloringParts);
+  const rows = new Set(labels);
+
+  return {
+    labels,
+    readings: originals.map(reading => scopeReading(reading, families, rows)),
+    hasPageCoverage: numberedPageCoverage(scope, families),
+  };
+}
+
 export function buildPhotoChecklist(
   schoolText: string,
   first: HomeworkAssessmentEvidence | null,
   second: HomeworkAssessmentEvidence | null,
 ): HomeworkChecklist {
   const originals = [first, second].filter(reading => reading !== null);
-  const scope = numberedPage(schoolText);
-  const observed = originals.flatMap(listedParts);
-  const coloringParts = originals.flatMap(reading => reading.checks.filter(check => check.wordColoring).map(check => check.part));
-  const labels = scope ? numberedPageRows(scope, observed, coloringParts) : observed;
-  const rows = new Set(labels);
-  const readings = scope ? originals.map(reading => scopeReading(reading, scope, rows)) : originals;
+  const scope = numberedAssignment(schoolText);
+  const { labels, readings, hasPageCoverage } = photoLayout(scope, originals);
   const [left, right] = readings.map(normalizeReading);
   const results = left ? reconcileExercises(left, right) : [];
   const byId = new Map(results.map(result => [result.key, result]));
@@ -442,7 +495,8 @@ export function buildPhotoChecklist(
   }
 
   const completeInventory = Boolean(left && right && exercises.length === results.length
-    && exercises.length <= MAX_EXERCISES && sameInventory(left, right, results));
+    && exercises.length <= MAX_EXERCISES && sameInventory(left, right, results)
+    && hasPageCoverage);
   if (completeInventory) exercises.forEach(exercise => { exercise.required = true; });
 
   const checklist: HomeworkChecklist = {
@@ -489,77 +543,140 @@ export function editChecklist(checklist: HomeworkChecklist, added: string[], rem
   };
 }
 
-export function repairPhotoChecklist(checklist: HomeworkChecklist, schoolText: string): HomeworkChecklist {
+export function repairPhotoChecklist(
+  checklist: HomeworkChecklist,
+  schoolText: string,
+  first: HomeworkAssessmentEvidence | null = null,
+  second: HomeworkAssessmentEvidence | null = null,
+): HomeworkChecklist {
   if (checklist.numberedLayout || checklist.version !== 0 || checklist.scope !== "unconfirmed") return checklist;
-  const scope = numberedPage(schoolText);
+  const scope = numberedAssignment(schoolText);
   if (!scope) return checklist;
 
-  const labels = numberedPageRows(scope, checklist.exercises.map(exercise => exercise.name));
-  const exercises = labels.map(label => {
-    const identity = exerciseIdentity(label);
-    const existing = checklist.exercises.find(exercise => exercise.id === identity.id);
-    return existing ? { ...existing, ...identity, required: true } : newExercise(label, true);
-  });
+  const readings = [first, second].filter(reading => reading !== null);
+  const savedLabels = checklist.exercises.map(exercise => exercise.name);
+  const families = numberedFamilies(scope, [...savedLabels, ...readings.flatMap(listedParts)]);
+  const recovered = readings.length ? buildPhotoChecklist(schoolText, first, second) : null;
+  const labels = recovered?.exercises.map(exercise => exercise.name) ?? numberedRows(families, savedLabels);
+  const saved = savedNumberedRows(checklist.exercises, families, new Set(labels));
+  if (!saved) return checklist;
 
-  return { ...checklist, exercises, numberedLayout: true };
+  return { ...checklist, exercises: labels.map(label => {
+    const existing = saved.get(label);
+    const fresh = recovered?.exercises.find(exercise => exercise.name === label);
+    if (existing && (hasSavedProgress(existing) || !fresh)) {
+      return { ...existing, ...exerciseIdentity(label), required: true };
+    }
+
+    return fresh ?? newExercise(label, true);
+  }), numberedLayout: true };
 }
 
-function overlapsNumberedRow(page: number, candidate: ChecklistExercise, existing: ChecklistExercise) {
-  const next = numberedPart(candidate.name, page);
-  const previous = numberedPart(existing.name, page);
+function savedNumberedRows(exercises: ChecklistExercise[], families: NumberedFamily[], rows: Set<string>) {
+  const saved = new Map<string, ChecklistExercise>();
 
+  for (const exercise of exercises) {
+    const label = canonicalNumberedPart(exercise.name, families, rows);
+    const progressed = hasSavedProgress(exercise);
+    if (!label && progressed) return null;
+    if (label && (!saved.has(label) || progressed)) saved.set(label, exercise);
+  }
+
+  return saved;
+}
+
+function hasSavedProgress(exercise: ChecklistExercise) {
+  return exercise.status === "correct" || exercise.checkedBy === "text"
+    || Boolean(exercise.answer || exercise.questionCorrection || exercise.proposedQuestion || exercise.removalRequested);
+}
+
+function overlapsNumberedRow(candidate: ChecklistExercise, existing: ChecklistExercise) {
+  const next = numberedPart(candidate.name);
+  const previous = numberedPart(existing.name);
   return next && previous && next.number === previous.number
+    && (next.page === null || previous.page === null || next.page === previous.page)
     && (!next.child || !previous.child || next.child === previous.child);
 }
 
 function hasOverlappingAdditions(existing: ChecklistExercise[], additions: ChecklistExercise[]) {
-  return additions.some((row, index) => [...existing, ...additions.slice(0, index)].some(other => {
-    const page = other.page ?? row.page ?? existing.find(exercise => exercise.page !== null)?.page;
-    return page != null && overlapsNumberedRow(page, row, other);
-  }));
+  return additions.some((row, index) => [...existing, ...additions.slice(0, index)].some(other =>
+    overlapsNumberedRow(row, other)));
 }
 
-function coloringRowsForSavedExercise(page: number, exercise: ChecklistExercise, previous: HomeworkChecklist, next: HomeworkChecklist) {
-  if (next.scope !== "photos" || exercise.status === "correct" || exercise.checkedBy === "text"
-    || exercise.answer || exercise.questionCorrection || exercise.removalRequested) return [];
+function mergeExercise(previous: ChecklistExercise, next: ChecklistExercise): ChecklistExercise {
+  // Retained photos may still show the original answer that was corrected in the app.
+  const keepCorrect = previous.status === "correct" && (previous.checkedBy === "text" || next.status !== "incorrect");
+  const inconclusive = next.status === "error" || next.status === "needs_input";
+  const keepEvidence = inconclusive && (previous.checkedBy !== null || hasSavedProgress(previous));
+  const evidence = keepCorrect || keepEvidence ? previous : next;
+  const { id, name, page } = next.page === null ? previous : next;
 
-  const part = numberedPart(exercise.name, page);
-  if (!part || part.suffix || previous.exercises.some(row => row.id !== exercise.id
-    && overlapsNumberedRow(page, row, exercise))) return [];
+  return { ...evidence, id, name, page, required: previous.required || next.required, removalRequested: previous.removalRequested };
+}
 
-  return next.exercises.filter(row => row.wordColoring && overlapsNumberedRow(page, row, exercise));
+function mergeKey(exercise: ChecklistExercise, families: NumberedFamily[]) {
+  const part = resolveNumberedPart(exercise.name, families);
+  return part && part.suffix === part.child ? exerciseIdentity(part.label).id : exercise.id;
+}
+
+function overlappingFamily(exercise: ChecklistExercise, other: ChecklistExercise, families: NumberedFamily[]) {
+  const part = resolveNumberedPart(exercise.name, families);
+  const candidate = resolveNumberedPart(other.name, families);
+  return part && candidate && part.root === candidate.root && overlapsNumberedRow(exercise, other);
+}
+
+function mergeMissingExercise(
+  exercise: ChecklistExercise,
+  previous: HomeworkChecklist,
+  next: HomeworkChecklist,
+  incoming: Map<string, ChecklistExercise>,
+  families: NumberedFamily[],
+) {
+  const overlaps = next.exercises.filter(row => overlappingFamily(row, exercise, families));
+  const part = numberedPart(exercise.name);
+  const canSplit = part && !part.suffix && !hasSavedProgress(exercise) && next.scope === "photos"
+    && !previous.exercises.some(row => row.id !== exercise.id && overlappingFamily(row, exercise, families));
+  const provisional = previous.version === 0 && previous.scope === "unconfirmed";
+  const children = canSplit ? overlaps.filter(row => provisional || row.wordColoring) : [];
+
+  if (children.length) {
+    children.forEach(row => incoming.delete(mergeKey(row, families)));
+    return children;
+  }
+
+  // A verified error at a different level cannot identify which saved row to fix.
+  if (exercise.status === "correct" && exercise.checkedBy !== "text" && overlaps.some(row => row.status === "incorrect")) {
+    return [{ ...exercise, status: "needs_input" as const, checkedBy: null }];
+  }
+
+  return [exercise];
 }
 
 export function mergePhotoChecklist(previous: HomeworkChecklist, next: HomeworkChecklist, schoolText = ""): HomeworkChecklist {
-  const scope = numberedPage(schoolText);
-  if (scope && previous.version === 0 && previous.scope === "unconfirmed" && next.scope === "photos") {
-    return next;
-  }
-
-  const incoming = new Map(next.exercises.map(exercise => [exercise.id, exercise]));
+  const scope = numberedAssignment(schoolText);
+  const families = scope ? numberedFamilies(scope, [...previous.exercises, ...next.exercises].map(row => row.name)) : [];
+  const incoming = new Map(next.exercises.map(exercise => [mergeKey(exercise, families), exercise]));
   const exercises = previous.exercises.flatMap(exercise => {
-    const updated = incoming.get(exercise.id);
-    incoming.delete(exercise.id);
+    const key = mergeKey(exercise, families);
+    const updated = incoming.get(key);
     if (updated) {
-      return [{ ...updated, required: exercise.required || updated.required, removalRequested: exercise.removalRequested }];
+      incoming.delete(key);
+      return [mergeExercise(exercise, updated)];
     }
 
-    const coloringRows = scope ? coloringRowsForSavedExercise(scope.page, exercise, previous, next) : [];
-    if (coloringRows.length) {
-      coloringRows.forEach(row => incoming.delete(row.id));
-      return coloringRows;
-    }
-
-    // A verified error at a different level cannot identify which saved row to fix.
-    const conflicting = scope && next.exercises.some(row => row.status === "incorrect"
-      && overlapsNumberedRow(scope.page, row, exercise));
-    return [conflicting && exercise.status === "correct"
-      ? { ...exercise, status: "needs_input" as const, checkedBy: null }
-      : exercise];
+    return mergeMissingExercise(exercise, previous, next, incoming, families);
   });
   const additions = [...incoming.values()].filter(exercise => !scope
-    || !previous.exercises.some(existing => overlapsNumberedRow(scope.page, exercise, existing)));
+    || !previous.exercises.some(existing => overlapsNumberedRow(exercise, existing)));
+  const merged = [...exercises, ...additions];
+  const checked = new Set(next.exercises.map(exercise => mergeKey(exercise, families)));
+  const confirmed = scope && previous.version === 0 && next.scope === "photos"
+    && checked.size === merged.length && merged.every(row => checked.has(mergeKey(row, families)));
 
-  return { ...next, scope: previous.scope, exercises: [...exercises, ...additions],
-    ...(scope && { numberedLayout: true }) };
+  return {
+    ...next,
+    scope: confirmed && previous.scope === "unconfirmed" ? next.scope : previous.scope,
+    exercises: merged,
+    ...(scope && { numberedLayout: true }),
+  };
 }

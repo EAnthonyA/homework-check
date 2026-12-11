@@ -6,6 +6,7 @@ import type { StatementSync } from "node:sqlite";
 import { getDb } from "./db";
 import { MAX_PHOTOS } from "./upload-rules";
 import type { Remark, RemarksResponse } from "./remarks";
+import { parseDebug } from "./assessment-evidence";
 import { checklistComplete, mergePhotoChecklist, repairPhotoChecklist, type HomeworkChecklist, type TextCheckInput, type TextCheckResult } from "./homework-checklist";
 import type { WordMark } from "./coloring-task";
 
@@ -760,18 +761,19 @@ export function commitSubmission(
       return false;
     }
     const photoResult = photoChecklist && replacementChecklist(input, photoChecklist.checklist, item);
-    upsertSubmission(input);
+    const { submissionInput, complete } = submissionOutcome(input, photoResult);
+    upsertSubmission(submissionInput);
     const submission = getSubmission(input.userId, input.homeworkId)!;
     const { revision } = submission;
     if (photoResult) saveChecklist(submission, item, photoResult);
-    recordSubmissionCheck(input, revision);
+    recordSubmissionCheck(submissionInput, revision);
     if (revision > 1 && !input.aiUsedManualTask) {
       recordHomeworkEvent(input.homeworkId, input.userId, "worksheet_resubmitted", null, revision);
     }
     // A photographed solution is complete only when AI can confirm both that
     // the whole task is present and that it is correct. A partial or incorrect
     // solution remains active so the child can read the feedback and retry.
-    if (photoResult ? checklistComplete(photoResult) : shouldCompleteLegacySubmission(input)) {
+    if (complete) {
       markHomeworkDone(input.homeworkId, input.userId, "ai");
     }
     db.exec("COMMIT");
@@ -782,8 +784,28 @@ export function commitSubmission(
   }
 }
 
-function shouldCompleteLegacySubmission(input: Parameters<typeof upsertSubmission>[0]) {
-  return input.aiDone && input.aiCorrect === true && (!input.aiUsedManualTask || input.manualTaskVerified);
+function submissionOutcome(input: Parameters<typeof upsertSubmission>[0], checklist: HomeworkChecklist | null | undefined) {
+  if (!checklist) {
+    const complete = Boolean(input.aiDone && input.aiCorrect === true && (!input.aiUsedManualTask || input.manualTaskVerified));
+    return { submissionInput: input, complete };
+  }
+
+  if (!checklistComplete(checklist)) return { submissionInput: input, complete: false };
+
+  return {
+    complete: true,
+    submissionInput: {
+      ...input,
+      aiDone: true,
+      aiCorrect: true,
+      aiCanVerifyCorrectness: true,
+      aiNeedsClearerPhoto: false,
+      aiSummary: "Visos užduoties dalys patikrintos.",
+      aiGoodParts: checklist.exercises.map(exercise => exercise.name),
+      aiNeedsWork: [],
+      aiError: null,
+    },
+  };
 }
 
 function photoSelectionIsCurrent(
@@ -909,15 +931,23 @@ export function assignmentText(homework: HomeworkRow) {
   return JSON.stringify([homework.subject, homework.description, homework.details]);
 }
 
-export function getChecklist(submission: ChecklistSubmission) {
+export function getChecklist(submission: ChecklistSubmission & Pick<SubmissionWithUser, "ai_debug">) {
   const row = stmt("SELECT assignment, checklist FROM homework_checklists WHERE submission_id = ? AND revision = ?")
     .get(submission.id, submission.revision) as { assignment: string; checklist: string } | undefined;
 
   if (!row) return null;
 
   const checklist = JSON.parse(row.checklist) as HomeworkChecklist;
+  if (checklist.numberedLayout || checklist.version !== 0 || checklist.scope !== "unconfirmed") {
+    return { assignment: row.assignment, checklist };
+  }
+
+  const debug = parseDebug(submission.ai_debug);
   const [, description, details] = JSON.parse(row.assignment) as [string, string, string | null];
-  return { assignment: row.assignment, checklist: repairPhotoChecklist(checklist, [description, details].join("\n")) };
+  return {
+    assignment: row.assignment,
+    checklist: repairPhotoChecklist(checklist, [description, details].join("\n"), debug, debug?.verification),
+  };
 }
 
 function saveChecklist(submission: ChecklistSubmission, homework: HomeworkRow, checklist: HomeworkChecklist) {

@@ -80,16 +80,22 @@ async function evaluateSelection(
   }
 }
 
-function submissionResponse(imagePaths: string[], ai: HomeworkEvaluation | null, aiError: string | null) {
+function submissionResponse(imagePaths: string[], submission: NonNullable<ReturnType<typeof getSubmission>>, completed: boolean) {
   return NextResponse.json({
     ok: true,
     imagePath: imagePaths[0],
     imagePaths,
-    completed: ai?.done === true && ai.correct === true,
-    ai: ai
-      ? { done: ai.done, correct: ai.correct, canVerifyCorrectness: ai.canVerifyCorrectness, needsClearerPhoto: ai.needsClearerPhoto, summary: ai.summary, goodParts: ai.goodParts, needsWork: ai.needsWork }
-      : null,
-    aiError,
+    completed,
+    ai: submission.ai_done === null ? null : {
+      done: completed,
+      correct: submission.ai_correct === null ? null : submission.ai_correct === 1,
+      canVerifyCorrectness: submission.ai_can_verify_correctness === 1,
+      needsClearerPhoto: submission.ai_needs_clearer_photo === 1,
+      summary: submission.ai_summary,
+      goodParts: JSON.parse(submission.ai_good_parts ?? "[]") as string[],
+      needsWork: JSON.parse(submission.ai_needs_work ?? "[]") as string[],
+    },
+    aiError: submission.ai_error,
   });
 }
 
@@ -172,7 +178,8 @@ export async function POST(request: Request) {
 
     // AI approval requires a complete *and* correct solution. Incorrect or
     // unverifiable work stays active with its photos and feedback for a retry.
-    return submissionResponse(imagePaths, getHomeworkById(homework.id)?.done_at ? ai : ai && { ...ai, done: false }, aiError);
+    const submission = getSubmission(session.id, homework.id)!;
+    return submissionResponse(imagePaths, submission, Boolean(getHomeworkById(homework.id)?.done_at));
   } catch (err) {
     console.error("[upload] failed:", err);
     return NextResponse.json(
