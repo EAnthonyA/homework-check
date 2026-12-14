@@ -41,7 +41,7 @@ export default function PrivacyPage() {
           tekstas perduodami Google Gemini paslaugai, kad būtų nustatyta, ar darbas atliktas. Ši funkcija nėra būtina
           prisijungimui.
         </p>
-        <p>Korepetitoriaus klausimai ir pokalbio kontekstas perduodami Google Gemini atsakymui parengti. Pokalbis programos serveryje nesaugomas ir dingsta atnaujinus puslapį.</p>
+        <p>Korepetitoriaus klausimai ir pokalbio kontekstas perduodami Google Gemini atsakymui parengti. Klausimai ir atsakymai saugomi programos serveryje analizei, nors atnaujinus puslapį pokalbis ekrane neberodomas.</p>
       </PublicSection>
 
       <PublicSection title="Saugumas, saugojimas ir ištrynimas">

@@ -9,8 +9,23 @@ import type { Remark, RemarksResponse } from "./remarks";
 import { parseDebug } from "./assessment-evidence";
 import { checklistComplete, mergePhotoChecklist, repairPhotoChecklist, type HomeworkChecklist, type TextCheckInput, type TextCheckResult } from "./homework-checklist";
 import type { WordMark } from "./coloring-task";
+import type { TutorSubject, TutorTurn } from "./tutor";
 
 export type Role = "parent" | "kid";
+
+export function saveTutorExchange(input: {
+  conversationId: string;
+  userId: string;
+  subject: TutorSubject;
+  question: string;
+  guidance: string;
+  history: TutorTurn[];
+}): void {
+  stmt(`
+    INSERT INTO tutor_exchanges (conversation_id, user_id, subject, question, guidance, history_json)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `).run(input.conversationId, input.userId, input.subject, input.question, input.guidance, JSON.stringify(input.history));
+}
 
 type RemarkImport = Omit<Remark, "read">;
 

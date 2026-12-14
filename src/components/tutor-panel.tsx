@@ -10,8 +10,9 @@ export function TutorPanel() {
   const [subject, setSubject] = useState<TutorSubject | null>(null);
   const [conversations, setConversations] = useState<Partial<Record<TutorSubject, TutorTurn[]>>>({});
   const [drafts, setDrafts] = useState<Partial<Record<TutorSubject, string>>>({});
+  const [conversationIds, setConversationIds] = useState<Partial<Record<TutorSubject, string>>>({});
   const send = useMutation({
-    mutationFn: async (input: { subject: TutorSubject; question: string; history: TutorTurn[] }) => {
+    mutationFn: async (input: { subject: TutorSubject; question: string; history: TutorTurn[]; conversationId?: string }) => {
       const response = await fetch("/api/tutor", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -19,10 +20,11 @@ export function TutorPanel() {
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || "Nepavyko išsiųsti klausimo.");
-      return { ...input, guidance: result.guidance as string };
+      return { ...input, guidance: result.guidance as string, conversationId: result.conversationId as string };
     },
-    onSuccess: ({ subject: current, question, guidance }) => {
+    onSuccess: ({ subject: current, question, guidance, conversationId }) => {
       setConversations((previous) => ({ ...previous, [current]: [...(previous[current] ?? []), { question, guidance }] }));
+      setConversationIds((previous) => ({ ...previous, [current]: conversationId }));
       setDrafts((previous) => ({ ...previous, [current]: "" }));
     },
   });
@@ -67,7 +69,7 @@ export function TutorPanel() {
       </div>
       <form className="mt-5" onSubmit={(event) => {
         event.preventDefault();
-        if (draft.trim() && !send.isPending) send.mutate({ subject, question: draft.trim(), history: turns.slice(-8) });
+        if (draft.trim() && !send.isPending) send.mutate({ subject, question: draft.trim(), history: turns.slice(-8), conversationId: conversationIds[subject] });
       }}>
         <label htmlFor="tutor-question" className="text-sm font-semibold text-ink">Tavo klausimas</label>
         <TextArea id="tutor-question" className="mt-2 min-h-20" maxLength={600} value={draft} disabled={send.isPending}
