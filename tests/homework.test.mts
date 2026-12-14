@@ -1109,6 +1109,45 @@ test("word coloring checks each numbered sentence and compares marks on every pr
   assert.equal(fallback.checklist.scope, "unconfirmed");
 });
 
+test("comparison signs and ordinary answer lines stay in the plain answer editor", async (t) => {
+  const { evaluateHomeworkChecklist } = await import("../src/lib/ai");
+  const { hasSentenceBlanks } = await import("../src/lib/fill-blanks");
+  const { sanitizeFreeText } = await import("../src/lib/sanitize");
+  const prompt = "Palyginkite skaičius, vietoj kvadratėlio parašydami ženklą >, < arba =.";
+  const filled = prompt + " a) 13/11 > 1;";
+  const box = prompt + " a) 13/11 _____ 1;";
+  const calculation = "Apskaičiuokite. 12 + 8 = _____";
+  process.env.GEMINI_API_KEY = "test-key";
+
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    const verifier = url.includes("gemini-3.1-pro-preview");
+    const sign = { questionRead: filled, answerRead: ">" };
+    const line = { questionRead: box, answerRead: ">", blankAnswers: [">"] };
+    const checks = [
+      { part: "U365 a)", verdict: "correct", ...(verifier ? line : sign) },
+      { part: "U366 a)", verdict: "correct", ...(verifier ? sign : line) },
+      { part: "U367", verdict: "incorrect", questionRead: calculation, answerRead: "19" },
+    ];
+
+    return geminiResponse({
+      done: true, correct: false, canVerifyCorrectness: true,
+      debug: { assignedParts: checks.map(check => check.part), checks },
+    });
+  });
+
+  const { checklist } = await evaluateHomeworkChecklist({ ...gradingInput, description: "U365–U367" }, "comparisons");
+  assert.deepEqual(checklist.exercises.map(row => row.question), [filled, box, calculation]);
+  assert.deepEqual(checklist.exercises.map(row => row.status), ["needs_input", "needs_input", "incorrect"]);
+  assert.ok(checklist.exercises.every(row => row.blankAnswers === undefined));
+  assert.equal(sanitizeFreeText(`<b>${filled}</b>`), filled);
+
+  // Old checklists recorded an empty array or null placeholders even for math.
+  assert.equal(hasSentenceBlanks(filled, []), false);
+  assert.equal(hasSentenceBlanks(box, [null]), false);
+  assert.equal(hasSentenceBlanks("13/11 ___ 1", [">"]), false);
+  assert.equal(hasSentenceBlanks(calculation), false);
+});
+
 test("sentence blanks keep their positions and prefill only agreed handwriting", async (t) => {
   const { evaluateHomeworkChecklist } = await import("../src/lib/ai");
   const { parseDebug } = await import("../src/lib/assessment-evidence");
@@ -1136,7 +1175,8 @@ test("sentence blanks keep their positions and prefill only agreed handwriting",
   assert.deepEqual(checklist.exercises[0].blankAnswers, ["užlipo", null]);
   assert.deepEqual(checklist.exercises[1].blankAnswers, [null]);
   assert.equal(checklist.exercises[2].questionConfirmed, false);
-  assert.deepEqual(checklist.exercises[2].blankAnswers, []);
+  assert.equal(checklist.exercises[2].question, thirdQuestion);
+  assert.deepEqual(checklist.exercises[2].blankAnswers, [null]);
   assert.equal(evaluation?.correct, null);
   assert.deepEqual(parseDebug(JSON.stringify(evaluation?.debug))?.checks[0].blankAnswers, ["užlipo", "nuskamba"]);
 });

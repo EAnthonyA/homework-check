@@ -8,7 +8,7 @@ import { printedChoices } from "@/lib/exercise-progress";
 import type { ColoringTask, WordMark } from "@/lib/coloring-task";
 import { ChecklistProgress, ExerciseStatus } from "./checklist-progress";
 import { ColoringExercise, type ColoringExerciseItem } from "./coloring-exercise";
-import { blankSegments, MAX_BLANK_ANSWER } from "@/lib/fill-blanks";
+import { blankSegments, hasSentenceBlanks } from "@/lib/fill-blanks";
 import { blankPrompt, FillBlankExercise } from "./fill-blank-exercise";
 
 type Changes = { added: string[]; removed: string[]; confirm: boolean };
@@ -30,21 +30,16 @@ function isColoringExercise(exercise: ChecklistExercise): exercise is ColoringEx
 }
 
 function hasBlankFields(exercise: ChecklistExercise) {
-  return !exercise.wordColoring
-    && (exercise.blankAnswers !== undefined || blankSegments(currentQuestion(exercise, {})).length > 0);
+  return !exercise.wordColoring && hasSentenceBlanks(currentQuestion(exercise, {}), exercise.blankAnswers);
 }
 
 function blankValues(exercise: ChecklistExercise, draft: Draft) {
   const count = blankSegments(currentQuestion(exercise, draft)).slice(1).length;
-  const savedCount = blankSegments(currentQuestion(exercise, {})).slice(1).length;
   if (draft.blankAnswers?.length === count) return draft.blankAnswers;
 
-  return Array.from({ length: count }, (_, index) => {
-    if (count !== savedCount) return "";
-    if (exercise.blankAnswers) return exercise.blankAnswers[index] ?? "";
+  if (exercise.blankAnswers?.length === count) return exercise.blankAnswers.map(answer => answer ?? "");
 
-    return count === 1 ? exercise.answer.slice(0, MAX_BLANK_ANSWER) : "";
-  });
+  return Array<string>(count).fill("");
 }
 
 function toRetry(exercise: ChecklistExercise, draft: Draft): Retry | null {
@@ -101,7 +96,7 @@ function ReviewFields({ showInstruction, ...props }: FieldsProps & { showInstruc
   return <FillBlankExercise fieldId={fieldId} name={exercise.name} answers={answers} hint={exercise.hint}
     question={question} original={exercise.questionCorrection ?? exercise.question}
     showInstruction={showInstruction}
-    confirmed={!questionNeedsInput(exercise)} editing={draft.editing ?? Boolean(exercise.proposedQuestion || !answers.length)}
+    confirmed={!questionNeedsInput(exercise)} editing={draft.editing ?? Boolean(exercise.proposedQuestion)}
     setEditing={editing => change({ editing })} changeQuestion={changeQuestion}
     changeAnswers={blankAnswers => change({ blankAnswers })} />;
 }

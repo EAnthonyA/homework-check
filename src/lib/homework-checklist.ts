@@ -2,7 +2,7 @@ import type { HomeworkAssessmentEvidence } from "./ai";
 import { exerciseKey, MAX_EXERCISES, questionReading, reconcileExercises, sameInventory, type ExerciseResult } from "./exercise-progress";
 import { sanitizeFreeText } from "./sanitize";
 import type { ColoringTask } from "./coloring-task";
-import { blankSegments } from "./fill-blanks";
+import { blankSegments, hasSentenceBlanks } from "./fill-blanks";
 
 export const MAX_TEXT_CHECKS = 10;
 export const MAX_EXERCISE_QUESTION = 2_000;
@@ -406,18 +406,32 @@ function photoExercise(label: string, results: Map<string, ExerciseResult>, read
     exercise.status = "error";
   }
 
-  const blankAnswers = photoBlankAnswers(exercise, readingsForPart, readings);
-  return withColoringFeedback({ ...exercise, blankAnswers }, readingsForPart, status, readings);
+  if (readingsForPart.some(check => check.wordColoring)) {
+    return withColoringFeedback(exercise, readingsForPart, status, readings);
+  }
+
+  return withSentenceBlanks(exercise, readingsForPart, readings);
 }
 
-function photoBlankAnswers(
+function withoutSlots(text: string) {
+  return questionReading(text.replace(/_{3,}/gu, "").replace(/\s+([.,!?])/gu, "$1"));
+}
+
+function withSentenceBlanks(
   exercise: ChecklistExercise,
   checks: HomeworkAssessmentEvidence["checks"],
   readings: HomeworkAssessmentEvidence[],
-) {
-  if (!checks.some(check => blankSegments(check.questionRead).length > 0)) return;
+): ChecklistExercise {
+  // Recover a missed slot only if the other reader saw the same words and punctuation.
+  const sentence = checks.find(check =>
+    hasSentenceBlanks(check.questionRead, check.blankAnswers)
+    && withoutSlots(check.questionRead) === withoutSlots(exercise.question));
+  if (!sentence || !exercise.question) return exercise;
 
-  return agreedBlankAnswers(exercise, checks, readings) ?? blankSegments(exercise.question).slice(1).map(() => null);
+  const question = sentence.questionRead;
+  const blankAnswers = agreedBlankAnswers(exercise, checks, readings) ?? blankSegments(question).slice(1).map(() => null);
+
+  return { ...exercise, question, blankAnswers };
 }
 
 function agreedBlankAnswers(
@@ -439,8 +453,6 @@ function withColoringFeedback(
   status: ExerciseResult["status"] | undefined,
   readings: HomeworkAssessmentEvidence[],
 ): ChecklistExercise {
-  if (!checks.some(check => check.wordColoring)) return exercise;
-
   return {
     ...exercise,
     wordColoring: true,
