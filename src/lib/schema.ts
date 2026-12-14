@@ -120,6 +120,18 @@ CREATE TABLE IF NOT EXISTS tutor_usage (
   request_count INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS tutor_exchanges (
+  id INTEGER PRIMARY KEY,
+  conversation_id TEXT NOT NULL,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  subject TEXT NOT NULL,
+  question TEXT NOT NULL,
+  guidance TEXT NOT NULL,
+  history_json TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+CREATE INDEX IF NOT EXISTS idx_tutor_exchanges_conversation ON tutor_exchanges(user_id, conversation_id, id);
+
 CREATE TABLE IF NOT EXISTS assessment_items (
   id TEXT PRIMARY KEY,
   source_id TEXT UNIQUE NOT NULL,

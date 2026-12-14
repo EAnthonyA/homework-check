@@ -51,6 +51,14 @@ For a signed-in parent, `GET /api/homework/quality` returns a read-only
 completion, reopenings, and repeated evidence requests. Events begin when this
 version is deployed. They contain outcome codes and identifiers, not answers.
 
+Successful Korepetitorius exchanges are saved in the SQLite `tutor_exchanges`
+table for later analysis. Each row includes the child user ID, subject, question,
+answer, timestamp, and the recent context sent to the model. Group by `user_id`,
+`subject`, and `conversation_id`, ordering by `id`, to reconstruct conversations.
+Refreshing the page starts new conversations; earlier browser-only chats cannot be
+recovered. These records are retained until the user is deleted or the database
+is manually cleared, and should be treated as private child data.
+
 Fonts are bundled in `src/app/fonts` and loaded with `next/font/local`, so builds
 do not fetch Google Fonts stylesheets or font files. Font sources and licenses
 are recorded alongside the assets.

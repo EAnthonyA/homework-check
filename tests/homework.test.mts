@@ -890,6 +890,21 @@ test("tutor usage is limited per child and resets after an hour", () => {
   assert.equal(repo.consumeTutorRequest("kid", start + 3_600_001), true);
 });
 
+test("tutor exchanges preserve conversation context for analysis", () => {
+  const history = [{ question: "Kas yra trupmena?", guidance: "Tai visumos dalis." }];
+  repo.saveTutorExchange({
+    conversationId: "conversation-test", userId: "kid", subject: "math",
+    question: "O vardiklis?", guidance: "Jis rodo dalių skaičių.", history,
+  });
+  const row = getDb().prepare("SELECT * FROM tutor_exchanges WHERE conversation_id = ?").get("conversation-test")!;
+  assert.equal(row.user_id, "kid");
+  assert.equal(row.subject, "math");
+  assert.equal(row.question, "O vardiklis?");
+  assert.equal(row.guidance, "Jis rodo dalių skaičių.");
+  assert.deepEqual(JSON.parse(row.history_json as string), history);
+  assert.ok(row.created_at);
+});
+
 test("frequency scales preserve agreement and distinguish conflicting clues and answers", async () => {
   const { reconcileExercises } = await import("../src/lib/exercise-progress");
   const check = {
